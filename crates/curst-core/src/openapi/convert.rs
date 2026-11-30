@@ -7,7 +7,7 @@ use serde_json::Value;
 use super::schema::{as_text, example, skeleton};
 use super::{SpecError, Version, fingerprint, resolve, version};
 use crate::curl::split_scheme;
-use crate::model::{Auth, Body, KeyValue, Method, Request, SpecOrigin, Variable};
+use crate::model::{Auth, Body, KeyValue, Method, Part, Request, SpecOrigin, Variable};
 use crate::secrets::detect::{self, Place};
 use crate::store::bundle::{Bundle, BundleItem};
 use crate::vars::VarName;
@@ -255,7 +255,7 @@ fn parameters<'a>(root: &'a Value, path_item: &'a Value, operation: &'a Value) -
 }
 
 /// the body an operation sends, from its first content type curst can make
-fn body_3(root: &Value, operation: &Value, building: &mut Building, label: &str) -> Body {
+fn body_3(root: &Value, operation: &Value) -> Body {
     let Some(body) = operation.get("requestBody").and_then(|b| resolve(root, b)) else {
         return Body::None;
     };
@@ -276,14 +276,32 @@ fn body_3(root: &Value, operation: &Value, building: &mut Building, label: &str)
         return Body::Json(json_text(root, media));
     }
 
-    if let Some((_, media)) = form.or(multipart) {
-        if multipart.is_some() && form.is_none() {
-            building.warn(format!(
-                "{label}: multipart bodies are sent as plain form fields, and files cannot be attached yet"
-            ));
-        }
-
+    if let Some((_, media)) = form {
         return Body::Form(form_fields(root, media.get("schema")));
+    }
+
+    // a binary property is a file to attach, its path left for the user
+    if let Some((_, media)) = multipart {
+        let schema = media.get("schema").and_then(|s| resolve(root, s));
+        let binary = |name: &str| {
+            schema
+                .and_then(|s| s.get("properties")?.get(name))
+                .and_then(|p| resolve(root, p))
+                .and_then(|p| p.get("format")?.as_str())
+                .is_some_and(|f| f == "binary")
+        };
+        let parts = form_fields(root, media.get("schema"))
+            .into_iter()
+            .map(|field| {
+                if binary(&field.name) {
+                    Part::file(field.name, "")
+                } else {
+                    Part::text(field.name, field.value)
+                }
+            })
+            .collect();
+
+        return Body::Multipart(parts);
     }
 
     match content.iter().next() {
@@ -340,6 +358,7 @@ fn without_credentials(request: &mut Request, label: &str, building: &mut Buildi
             ),
             Place::FormField(i) => match &mut request.body {
                 Body::Form(fields) => (fields[i].name.clone(), &mut fields[i].value),
+                Body::Multipart(parts) => (parts[i].name.clone(), &mut parts[i].value),
                 _ => continue,
             },
             Place::Password => match &mut request.auth {
@@ -528,7 +547,7 @@ fn request(root: &Value, version: Version, op: &Located, building: &mut Building
     }
 
     if version == Version::OpenApi3 {
-        body = body_3(root, operation, building, label);
+        body = body_3(root, operation);
     }
 
     let mut request = Request {

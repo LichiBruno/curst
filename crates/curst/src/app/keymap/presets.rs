@@ -100,6 +100,7 @@ pub(super) const STANDARD: &[Row] = &[
     (L::Request, "row.delete", &["d", "delete"]),
     (L::Request, "row.toggle", &["space"]),
     (L::Request, "kind", &["t"]),
+    (L::Request, "row.kind", &["f"]),
     (L::Request, "make-secret", &["m"]),
     (L::Request, "edit-body", &["E"]),
     (L::Request, "share-auth", &["A"]),

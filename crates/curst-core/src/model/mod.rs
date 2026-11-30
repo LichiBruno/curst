@@ -3,6 +3,7 @@
 mod collection;
 
 use std::fmt;
+use std::path::PathBuf;
 use std::str::FromStr;
 
 pub use collection::{
@@ -127,6 +128,46 @@ impl KeyValue {
     }
 }
 
+/// a part of a multipart body: text, or a file read when it is sent
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Part {
+    /// the field name, which several parts may share
+    pub name: String,
+
+    /// the text, or the file's path as typed
+    pub value: String,
+
+    /// whether `value` is a path to a file
+    pub file: bool,
+
+    /// the part's content type; empty for the usual one
+    pub content_type: String,
+
+    /// whether the part is sent
+    pub enabled: bool,
+}
+
+impl Part {
+    /// an enabled text part
+    pub fn text(name: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            value: value.into(),
+            file: false,
+            content_type: String::new(),
+            enabled: true,
+        }
+    }
+
+    /// an enabled file part
+    pub fn file(name: impl Into<String>, path: impl Into<String>) -> Self {
+        Self {
+            file: true,
+            ..Self::text(name, path)
+        }
+    }
+}
+
 /// the body of a request
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Body {
@@ -148,6 +189,15 @@ pub enum Body {
 
     /// form fields, sent as `application/x-www-form-urlencoded`
     Form(Vec<KeyValue>),
+
+    /// text and file parts, sent as `multipart/form-data`
+    Multipart(Vec<Part>),
+
+    /// a file sent as it is, its path as typed
+    File {
+        /// the path, relative to the working directory or starting with `~`
+        path: String,
+    },
 }
 
 impl Body {
@@ -155,21 +205,72 @@ impl Body {
     #[must_use]
     pub fn content_type(&self) -> Option<&str> {
         match self {
-            Self::None => None,
+            // a multipart one holds the boundary, so the sender writes it
+            Self::None | Self::Multipart(_) => None,
             Self::Json(_) => Some("application/json"),
             Self::Text { content_type, .. } => Some(content_type),
             Self::Form(_) => Some("application/x-www-form-urlencoded"),
+            Self::File { path } => Some(media_type(path)),
         }
     }
 
-    /// the bytes sent on the wire, or `None` when there is no body
+    /// the bytes sent on the wire, or `None` when there is no body, or
+    /// when it is read from files as it is sent
     #[must_use]
     pub fn encode(&self) -> Option<Vec<u8>> {
         match self {
-            Self::None => None,
+            Self::None | Self::Multipart(_) | Self::File { .. } => None,
             Self::Json(text) | Self::Text { text, .. } => Some(text.as_bytes().to_vec()),
             Self::Form(fields) => Some(encode_pairs(fields).into_bytes()),
         }
+    }
+}
+
+/// the content type of a file, from its extension
+///
+/// ```
+/// use curst_core::model::media_type;
+///
+/// assert_eq!(media_type("cat.PNG"), "image/png");
+/// assert_eq!(media_type("dump"), "application/octet-stream");
+/// ```
+#[must_use]
+pub fn media_type(path: &str) -> &'static str {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+    let extension = name
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase());
+
+    match extension.as_deref() {
+        Some("json") => "application/json",
+        Some("txt") => "text/plain",
+        Some("html" | "htm") => "text/html",
+        Some("xml") => "application/xml",
+        Some("csv") => "text/csv",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("svg") => "image/svg+xml",
+        Some("pdf") => "application/pdf",
+        Some("zip") => "application/zip",
+        Some("gz") => "application/gzip",
+        _ => "application/octet-stream",
+    }
+}
+
+/// `path` with a leading `~` standing for the home folder; anything else,
+/// a relative path too, is left as it is
+#[must_use]
+pub fn expand_home(path: &str) -> PathBuf {
+    let rest = match path.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => rest,
+        _ => return PathBuf::from(path),
+    };
+
+    match etcetera::home_dir() {
+        Ok(home) => home.join(rest.trim_start_matches(['/', '\\'])),
+        Err(_) => PathBuf::from(path),
     }
 }
 
@@ -334,6 +435,29 @@ pub fn percent_encode(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn files_are_named_by_their_type_and_home_is_expanded() {
+        use super::{Body, expand_home, media_type};
+
+        assert_eq!(media_type("a/b.c/photo.JPEG"), "image/jpeg");
+        assert_eq!(media_type(".hidden"), "application/octet-stream");
+        assert_eq!(
+            Body::File {
+                path: "x.csv".into()
+            }
+            .content_type(),
+            Some("text/csv")
+        );
+        assert_eq!(Body::Multipart(Vec::new()).encode(), None);
+
+        let home = etcetera::home_dir().unwrap();
+
+        assert_eq!(expand_home("~"), home);
+        assert_eq!(expand_home("~/a/b"), home.join("a/b"));
+        assert_eq!(expand_home("~ann/a"), std::path::PathBuf::from("~ann/a"));
+        assert_eq!(expand_home("a/~"), std::path::PathBuf::from("a/~"));
+    }
+
     use super::*;
 
     fn with_params(url: &str, params: Vec<KeyValue>) -> Request {

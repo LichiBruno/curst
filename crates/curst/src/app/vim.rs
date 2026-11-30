@@ -7,7 +7,7 @@
 
 use ratatui_textarea::{CursorMove, TextArea};
 
-use super::{Action, BodyField, BodyKind, Command, Focus, RequestTab, State};
+use super::{Action, BodyField, Command, Focus, RequestTab, State};
 
 /// what a vim key does in a field
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,7 +117,7 @@ impl State {
         match self.focus {
             Focus::Url => Some(&mut self.url),
             Focus::Request => match self.request_tab {
-                RequestTab::Body if self.body.kind != BodyKind::Form => self.body.field(),
+                RequestTab::Body if !self.body.kind.table() => self.body.field(),
                 RequestTab::Auth if self.auth.typing => self.auth.selected_field(),
                 RequestTab::Auth => None,
                 RequestTab::Params | RequestTab::Headers | RequestTab::Body => self

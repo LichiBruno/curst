@@ -149,7 +149,7 @@ fn auth_takes_its_own_place() {
 #[test]
 fn files_are_never_read_and_the_rest_is_reported() {
     let parsed = parse(
-        "curl -d @secret.json -b cookies.txt -F file=@a.png -K cfg -T up -x proxy:1 -k -Z https://h",
+        "curl -d @secret.json -b cookies.txt -F 'f=<a.txt' -K cfg -T up -x proxy:1 -k -Z https://h",
     )
     .unwrap();
 
@@ -157,6 +157,115 @@ fn files_are_never_read_and_the_rest_is_reported() {
     assert_eq!(parsed.request.method, Method::Get);
     assert_eq!(parsed.warnings.len(), 8, "{:?}", parsed.warnings);
     assert!(parsed.warnings[0].contains("does not read files"));
+}
+
+#[test]
+fn multipart_parts_keep_their_order_types_and_paths() {
+    let parsed = parse(concat!(
+        "curl https://h -H 'Content-Type: multipart/form-data' ",
+        "-F a=1 -F 'photo=@\"dir with space/a;b.png\";type=image/png' ",
+        "--form-string 'note=@not a file' -F a=2 -F 'x=@~/y;filename=z'",
+    ))
+    .unwrap();
+    let mut photo = Part::file("photo", "dir with space/a;b.png");
+
+    photo.content_type = "image/png".into();
+
+    let parts = vec![
+        Part::text("a", "1"),
+        photo,
+        Part::text("note", "@not a file"),
+        Part::text("a", "2"),
+        Part::file("x", "~/y"),
+    ];
+
+    assert_eq!(parsed.request.body, Body::Multipart(parts.clone()));
+    assert_eq!(parsed.request.method, Method::Post);
+    assert_eq!(parsed.request.headers, []);
+    assert_eq!(
+        parsed.warnings,
+        ["-F x=@~/y;filename=z: filename=z is not kept"]
+    );
+
+    // what is copied out reads back the same
+    let mut typed = Part::text("t", "a \"quoted\"; value");
+
+    typed.content_type = "text/plain".into();
+
+    let mut off = Part::text("off", "x");
+
+    off.enabled = false;
+
+    let request = Request {
+        url: "https://h".into(),
+        body: Body::Multipart([parts.clone(), vec![typed.clone(), off]].concat()),
+        ..Request::default()
+    };
+    let emitted = emit(&request);
+
+    assert!(
+        emitted.contains("--form-string 'note=@not a file'"),
+        "{emitted}"
+    );
+    assert_eq!(
+        parse(&emitted).unwrap().request.body,
+        Body::Multipart([parts, vec![typed]].concat())
+    );
+    assert_eq!(
+        parse("curl https://h -F nothing").unwrap().warnings,
+        ["-F nothing: no name="]
+    );
+    assert_eq!(
+        parse("curl https://h --form-string nothing")
+            .unwrap()
+            .warnings,
+        ["--form-string nothing: no name="]
+    );
+}
+
+#[test]
+fn a_binary_file_body_is_kept_as_a_path() {
+    let parsed = parse("curl https://h --data-binary @'~/x.bin' -d a=1").unwrap();
+
+    assert_eq!(
+        parsed.request.body,
+        Body::File {
+            path: "~/x.bin".into()
+        }
+    );
+    assert_eq!(parsed.warnings.len(), 1);
+
+    let request = Request {
+        url: "https://h".into(),
+        body: Body::File {
+            path: "it's.json".into(),
+        },
+        ..Request::default()
+    };
+    let emitted = emit(&request);
+
+    assert!(
+        emitted.contains("Content-Type: application/json"),
+        "{emitted}"
+    );
+    let back = parse(&emitted).unwrap().request;
+
+    assert_eq!(back.body, request.body);
+    assert_eq!(back.headers, []);
+
+    // a type of its own is kept, one the path gives is not
+    let declared = parse("curl https://h -H 'Content-Type: text/x' --data-binary @a.json").unwrap();
+
+    assert_eq!(
+        declared.request.headers,
+        [KeyValue::new("Content-Type", "text/x")]
+    );
+
+    let same =
+        parse("curl https://h -H 'Content-Type: application/json' --data-binary @a.json").unwrap();
+
+    assert_eq!(same.request.headers, []);
+    assert!(!emit(&declared.request).contains("application/json"));
 }
 
 #[test]

@@ -22,8 +22,8 @@ impl State {
         match self.request_tab {
             RequestTab::Params => Some(&mut self.params),
             RequestTab::Headers => Some(&mut self.headers),
-            RequestTab::Body if self.body.kind == BodyKind::Form => Some(&mut self.body.form),
-            RequestTab::Body | RequestTab::Auth => None,
+            RequestTab::Body => self.body.table_mut(),
+            RequestTab::Auth => None,
         }
     }
 
@@ -32,10 +32,10 @@ impl State {
         match self.request_tab {
             RequestTab::Params => self.params.editing.is_some(),
             RequestTab::Headers => self.headers.editing.is_some(),
-            RequestTab::Body if self.body.kind == BodyKind::Form => {
-                self.body.form.editing.is_some()
-            }
-            RequestTab::Body => self.body.typing.is_some(),
+            RequestTab::Body => match self.body.table() {
+                Some(table) => table.editing.is_some(),
+                None => self.body.typing.is_some(),
+            },
             RequestTab::Auth => self.auth.typing,
         }
     }
@@ -156,11 +156,17 @@ impl State {
 /// the editing keys of the request pane that are not typing
 pub(super) fn change(state: &mut State, action: &Action) {
     match action {
-        Action::EditContentType => {
-            if state.request_tab == RequestTab::Body && state.body.kind == BodyKind::Text {
-                state.body.typing = Some(BodyField::ContentType);
+        Action::EditContentType if state.request_tab == RequestTab::Body => match state.body.kind {
+            BodyKind::Text => state.body.typing = Some(BodyField::ContentType),
+            BodyKind::Multipart => {
+                if let Some(table) = state.body.table_mut() {
+                    table.commit();
+                    table.edit(Column::Type);
+                }
             }
-        }
+            _ => {}
+        },
+        Action::EditContentType => {}
         Action::StopEdit => state.stop_editing(),
         Action::NextCell => {
             if state.body.typing == Some(BodyField::ContentType) {
@@ -189,6 +195,7 @@ fn change_row(state: &mut State, action: &Action) {
         Action::AddRow => table.add_row(),
         Action::DeleteRow => table.delete_selected(),
         Action::ToggleRow => table.toggle_selected(),
+        Action::PartKind => table.toggle_kind(),
         _ => {}
     }
 }
@@ -240,7 +247,10 @@ pub(super) fn edit(state: &mut State) {
                 state.key(Layer::Request, "kind")
             ));
         }
-        RequestTab::Body if state.body.kind != BodyKind::Form => {
+        RequestTab::Body if state.body.kind == BodyKind::File => {
+            state.body.typing = Some(BodyField::Path);
+        }
+        RequestTab::Body if !state.body.kind.table() => {
             state.body.typing = Some(BodyField::Text);
         }
         RequestTab::Auth => state.auth.typing = state.auth.kind.field_count() > 0,
@@ -262,7 +272,7 @@ pub(super) fn type_key(state: &mut State, key: KeyEvent) {
             state.url.input(key);
         }
         Focus::Request => match state.request_tab {
-            RequestTab::Body if state.body.kind != BodyKind::Form => {
+            RequestTab::Body if !state.body.kind.table() => {
                 if let Some(field) = state.body.field() {
                     field.input(key);
                 }
@@ -287,7 +297,7 @@ pub(super) fn edit_body(state: &mut State) -> Vec<Command> {
     let extension = match state.body.kind {
         BodyKind::Json => "json",
         BodyKind::Text => "txt",
-        BodyKind::None | BodyKind::Form => {
+        BodyKind::None | BodyKind::Form | BodyKind::Multipart | BodyKind::File => {
             state.notice = Some(format!(
                 "choose a JSON or text body first, press {}",
                 state.key(Layer::Request, "kind")
@@ -320,10 +330,16 @@ fn flagged(state: &State) -> Option<(Place, String)> {
         RequestTab::Headers => {
             row(&state.headers, true).map(|n| (Place::Header(state.headers.selected), n))
         }
-        RequestTab::Body if state.body.kind == BodyKind::Form => {
-            row(&state.body.form, false).map(|n| (Place::FormField(state.body.form.selected), n))
+        RequestTab::Body => {
+            let table = state.body.table()?;
+
+            // a file part holds a path, never a credential
+            if table.rows.get(table.selected).is_some_and(|r| r.file) {
+                return None;
+            }
+
+            row(table, false).map(|n| (Place::FormField(table.selected), n))
         }
-        RequestTab::Body => None,
         RequestTab::Auth => {
             let request = Request {
                 auth: state.auth.auth(),
@@ -364,7 +380,7 @@ fn value_at(state: &State, place: Place) -> Option<String> {
     match place {
         Place::Param(index) => cell(&state.params, index),
         Place::Header(index) => cell(&state.headers, index),
-        Place::FormField(index) => cell(&state.body.form, index),
+        Place::FormField(index) => cell(state.body.table()?, index),
         Place::Password => match state.auth.auth() {
             Auth::Basic { password, .. } => Some(password),
             _ => None,
@@ -388,7 +404,11 @@ fn put_at(state: &mut State, place: Place, text: String) {
     match place {
         Place::Param(index) => set(&mut state.params, index),
         Place::Header(index) => set(&mut state.headers, index),
-        Place::FormField(index) => set(&mut state.body.form, index),
+        Place::FormField(index) => {
+            if let Some(table) = state.body.table_mut() {
+                set(table, index);
+            }
+        }
         Place::Password => {
             if let Auth::Basic { username, .. } = state.auth.auth() {
                 state.auth = AuthEditor::from_auth(&Auth::Basic {
@@ -552,8 +572,8 @@ impl State {
         match self.request_tab {
             RequestTab::Params => Some(&self.params),
             RequestTab::Headers => Some(&self.headers),
-            RequestTab::Body if self.body.kind == BodyKind::Form => Some(&self.body.form),
-            RequestTab::Body | RequestTab::Auth => None,
+            RequestTab::Body => self.body.table(),
+            RequestTab::Auth => None,
         }
     }
 
@@ -623,7 +643,7 @@ pub(super) fn paste(state: &mut State, text: &str) -> Vec<Command> {
                 }
             }
             RequestTab::Auth => {}
-            RequestTab::Body if state.body.kind != BodyKind::Form => {
+            RequestTab::Body if !state.body.kind.table() => {
                 if let Some(field) = state.body.field() {
                     field.insert_str(text);
                 }

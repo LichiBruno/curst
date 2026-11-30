@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::fmt::{self, Write};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::model::{Auth, Body, KeyValue, Request, Variable};
+use crate::model::{Auth, Body, KeyValue, Part, Request, Variable};
 
 const MAX_NAME: usize = 128;
 
@@ -478,6 +478,27 @@ pub fn resolve_request(request: &Request, lookup: &impl Lookup) -> (Request, Res
             text: resolve(text, lookup, out),
         },
         Body::Form(fields) => Body::Form(resolve_pairs(fields, lookup, out)),
+        Body::Multipart(parts) => Body::Multipart(
+            parts
+                .iter()
+                .map(|p| {
+                    if !p.enabled {
+                        return p.clone();
+                    }
+
+                    Part {
+                        name: resolve(&p.name, lookup, out),
+                        value: resolve(&p.value, lookup, out),
+                        file: p.file,
+                        content_type: resolve(&p.content_type, lookup, out),
+                        enabled: true,
+                    }
+                })
+                .collect(),
+        ),
+        Body::File { path } => Body::File {
+            path: resolve(path, lookup, out),
+        },
     };
     let auth = match &request.auth {
         Auth::Inherit => Auth::Inherit,
@@ -753,6 +774,56 @@ mod tests {
         assert_eq!(
             out.unavailable,
             BTreeSet::from([(Origin::Environment, name("token"))])
+        );
+    }
+
+    #[test]
+    fn parts_and_file_paths_are_resolved() {
+        let vars = [var("dir", "~/pics"), var("t", "image/png")];
+        let scopes = Scopes {
+            environment: &vars,
+            ..Scopes::default()
+        };
+        let off = Part {
+            enabled: false,
+            ..Part::text("{{gone}}", "{{gone}}")
+        };
+        let mut request = Request {
+            body: Body::Multipart(vec![
+                Part::text("n{{t}}", "{{t}}"),
+                Part {
+                    content_type: "{{t}}".into(),
+                    ..Part::file("f", "{{dir}}/a.png")
+                },
+                off.clone(),
+            ]),
+            ..Request::default()
+        };
+
+        let (resolved, out) = resolve_request(&request, &scopes);
+
+        assert_eq!(
+            resolved.body,
+            Body::Multipart(vec![
+                Part::text("nimage/png", "image/png"),
+                Part {
+                    content_type: "image/png".into(),
+                    ..Part::file("f", "~/pics/a.png")
+                },
+                off,
+            ])
+        );
+        assert!(out.is_complete());
+
+        request.body = Body::File {
+            path: "{{dir}}/x.bin".into(),
+        };
+
+        assert_eq!(
+            resolve_request(&request, &scopes).0.body,
+            Body::File {
+                path: "~/pics/x.bin".into()
+            }
         );
     }
 

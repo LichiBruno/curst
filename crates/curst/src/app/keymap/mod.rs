@@ -330,6 +330,7 @@ pub(crate) fn action(name: &str) -> Option<Action> {
         "row.add" => Action::AddRow,
         "row.delete" => Action::DeleteRow,
         "row.toggle" => Action::ToggleRow,
+        "row.kind" => Action::PartKind,
         "kind" => Action::CycleKind,
         "save-body" => Action::OpenSave,
         "follow" => Action::Follow,

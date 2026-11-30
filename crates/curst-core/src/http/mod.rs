@@ -157,6 +157,16 @@ pub enum HttpError {
     #[error("could not store the response body: {0}")]
     Io(#[from] std::io::Error),
 
+    /// a file the request sends could not be read
+    #[error("body file {path}: {reason}")]
+    File {
+        /// the path, as it was opened
+        path: String,
+
+        /// what went wrong
+        reason: String,
+    },
+
     /// any other transfer failure
     #[error("{0}")]
     Transfer(String),

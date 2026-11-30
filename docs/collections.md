@@ -42,6 +42,32 @@ them after one question, Enter opens each request in its own tab, and Esc
 clears the selection. A folder takes what is inside it along. Collections are
 never copied, and are deleted only one at a time.
 
+## Bodies
+
+**t** in the Body tab cycles through none, JSON, text, form, multipart and
+file.
+
+- **Multipart** is a table of parts, sent as `multipart/form-data`. A part is
+  text or a file: **f** switches it, and a file part's value is its path.
+  **c** sets a part's content type; a file part without one gets the type
+  its extension gives. Several parts can share a name, and they are sent in
+  order.
+- **File** sends one file as the whole body, read from disk as it goes, so
+  it can be larger than memory. Its content type comes from the extension,
+  `application/octet-stream` when there is none, and a `Content-Type`
+  header of the request wins over it.
+
+A path is kept as typed, in the request's file, in bundles and in copied curl
+commands. When the request is sent, `~` stands for your home folder, and a
+relative path starts from the folder curst was started in. A file that cannot
+be read stops the request before anything is sent. A redirect that keeps the
+body (307 and 308) sends the files again, and one that turns the request
+into a GET drops them.
+
+A pasted curl command's `-F name=value`, `-F name=@path;type=…`,
+`--form-string` and `--data-binary @path` become these bodies; curst never
+reads the files when it imports.
+
 ## A `.curst/` folder in a project
 
 Run curst in a folder that holds a `.curst/` directory and that collection

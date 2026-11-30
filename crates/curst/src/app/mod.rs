@@ -34,7 +34,9 @@ use ratatui::crossterm::event::KeyEvent;
 use ratatui_textarea::TextArea;
 
 pub(crate) use collection::{AuthDialog, Row as CollectionRow, auth_of};
-pub(crate) use editor::{AuthEditor, AuthKind, BodyEditor, BodyField, BodyKind, Column, Table};
+pub(crate) use editor::{
+    AuthEditor, AuthKind, BodyEditor, BodyField, BodyKind, Column, Row as TableRow, Table,
+};
 #[cfg(test)]
 pub(crate) use editor::{body_text, text_of as editor_text};
 pub(crate) use fill::Fill;
@@ -551,6 +553,9 @@ pub(crate) enum Action {
     AddRow,
     DeleteRow,
     ToggleRow,
+
+    /// switches a multipart part between text and a file
+    PartKind,
     CycleKind,
     Type(KeyEvent),
 
@@ -1114,6 +1119,7 @@ fn apply(state: &mut State, action: Action) -> Vec<Command> {
         | Action::AddRow
         | Action::DeleteRow
         | Action::ToggleRow
+        | Action::PartKind
         | Action::CycleKind => request::change(state, &action),
         Action::Type(key) => request::type_key(state, key),
         Action::OpenSave => open_save(state),

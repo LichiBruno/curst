@@ -22,7 +22,7 @@ pub enum Place {
     /// a row of the headers table
     Header(usize),
 
-    /// a row of a form body
+    /// a row of a form body, or a text part of a multipart one
     FormField(usize),
 
     /// the basic auth password
@@ -277,13 +277,24 @@ pub fn detect(request: &Request) -> Vec<Finding> {
         );
     }
 
-    if let Body::Form(fields) = &request.body {
-        for (index, pair) in fields.iter().enumerate() {
-            found(
-                Place::FormField(index),
-                check_pair(&pair.name, &pair.value, false),
-            );
+    match &request.body {
+        Body::Form(fields) => {
+            for (index, pair) in fields.iter().enumerate() {
+                found(
+                    Place::FormField(index),
+                    check_pair(&pair.name, &pair.value, false),
+                );
+            }
         }
+        Body::Multipart(parts) => {
+            for (index, part) in parts.iter().enumerate().filter(|(_, p)| !p.file) {
+                found(
+                    Place::FormField(index),
+                    check_pair(&part.name, &part.value, false),
+                );
+            }
+        }
+        _ => {}
     }
 
     match &request.auth {
@@ -436,6 +447,21 @@ mod tests {
         ] {
             assert_ne!(reason.describe(), "");
         }
+    }
+
+    #[test]
+    fn multipart_text_parts_are_checked_and_file_parts_are_not() {
+        let request = Request {
+            body: Body::Multipart(vec![
+                crate::model::Part::text("note", "x"),
+                crate::model::Part::file("password", "~/p.txt"),
+                crate::model::Part::text("password", "p"),
+            ]),
+            ..Request::default()
+        };
+        let places: Vec<Place> = detect(&request).into_iter().map(|f| f.place).collect();
+
+        assert_eq!(places, [Place::FormField(2)]);
     }
 
     #[test]

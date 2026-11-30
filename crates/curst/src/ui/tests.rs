@@ -176,6 +176,41 @@ fn auth_and_save_prompt() {
 }
 
 #[test]
+fn multipart_and_file_bodies() {
+    use curst_core::model::{Body, Part};
+
+    for vim in [false, true] {
+        let mut state = State::default();
+
+        if vim {
+            state.keymap = crate::app::Keymap::vim();
+        }
+
+        state.focus = crate::app::Focus::Request;
+        state.request_tab = RequestTab::Body;
+        state.body = crate::app::BodyEditor::from_body(&Body::Multipart(vec![
+            Part::text("note", "hello"),
+            Part {
+                content_type: "image/png".into(),
+                ..Part::file("photo", "~/pictures/cat.png")
+            },
+            Part::file("empty", ""),
+        ]));
+        state.body.parts.selected = 1;
+
+        let name = if vim { "vim" } else { "standard" };
+
+        insta::assert_snapshot!(format!("multipart_body_{name}"), render(&state, 100, 24));
+
+        state.body = crate::app::BodyEditor::from_body(&Body::File {
+            path: "fixtures/dump.bin".into(),
+        });
+
+        insta::assert_snapshot!(format!("file_body_{name}"), render(&state, 100, 24));
+    }
+}
+
+#[test]
 fn text_body_with_its_content_type() {
     let mut state = State::default();
 

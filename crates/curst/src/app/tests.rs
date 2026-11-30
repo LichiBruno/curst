@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use curst_core::http::{HttpError, Response, ResponseBody, Timings};
-use curst_core::model::{Auth, Body, KeyValue, Method};
+use curst_core::model::{Auth, Body, KeyValue, Method, Part};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
 
 use super::*;
@@ -281,6 +281,104 @@ fn form_body_uses_rows() {
         state.request().body,
         Body::Form(vec![KeyValue::new("a", "1")])
     );
+}
+
+#[test]
+fn multipart_parts_are_text_or_files_with_a_type() {
+    let mut state = State {
+        focus: Focus::Request,
+        request_tab: RequestTab::Body,
+        ..State::default()
+    };
+
+    for _ in 0..4 {
+        press(&mut state, KeyCode::Char('t'));
+    }
+
+    assert_eq!(state.body.kind, BodyKind::Multipart);
+
+    press(&mut state, KeyCode::Char('a'));
+    type_text(&mut state, "note");
+    press(&mut state, KeyCode::Tab);
+    type_text(&mut state, "hi");
+    press(&mut state, KeyCode::Enter);
+    press(&mut state, KeyCode::Char('a'));
+    type_text(&mut state, "photo");
+    press(&mut state, KeyCode::Tab);
+    type_text(&mut state, "~/cat.png");
+    press(&mut state, KeyCode::Enter);
+    press(&mut state, KeyCode::Char('f'));
+    press(&mut state, KeyCode::Char('c'));
+    type_text(&mut state, "image/png");
+    press(&mut state, KeyCode::Enter);
+
+    assert_eq!(
+        state.request().body,
+        Body::Multipart(vec![
+            Part::text("note", "hi"),
+            Part {
+                content_type: "image/png".into(),
+                ..Part::file("photo", "~/cat.png")
+            },
+        ])
+    );
+
+    // a file body is one path
+    press(&mut state, KeyCode::Char('t'));
+    press(&mut state, KeyCode::Enter);
+    type_text(&mut state, "dump.bin");
+    press(&mut state, KeyCode::Enter);
+
+    assert!(!state.request_typing());
+    assert_eq!(
+        state.request().body,
+        Body::File {
+            path: "dump.bin".into()
+        }
+    );
+
+    press(&mut state, KeyCode::Char('t'));
+
+    assert_eq!(state.body.kind, BodyKind::None);
+}
+
+#[test]
+fn the_part_kind_key_works_in_both_presets_and_can_be_rebound() {
+    let (rebound, warnings) =
+        keymap::Keymap::from_settings(None, &[("request.row.kind".into(), vec!["F".into()])]);
+
+    assert_eq!(warnings, Vec::<String>::new());
+
+    for (keymap, key) in [
+        (keymap::Keymap::standard(), 'f'),
+        (keymap::Keymap::vim(), 'f'),
+        (rebound, 'F'),
+    ] {
+        let mut state = State {
+            focus: Focus::Request,
+            request_tab: RequestTab::Body,
+            keymap,
+            body: BodyEditor::from_body(&Body::Multipart(vec![Part::text("a", "x")])),
+            ..State::default()
+        };
+        let shown = crate::ui::hints(&state)
+            .into_iter()
+            .find(|h| h.label == "file/text")
+            .map(|h| h.key);
+
+        assert_eq!(shown, Some(key.to_string()));
+
+        press(&mut state, KeyCode::Char(key));
+
+        assert_eq!(
+            state.request().body,
+            Body::Multipart(vec![Part::file("a", "x")])
+        );
+
+        press(&mut state, KeyCode::Char('c'));
+
+        assert_eq!(state.editing_column(), Some(Column::Type));
+    }
 }
 
 #[test]

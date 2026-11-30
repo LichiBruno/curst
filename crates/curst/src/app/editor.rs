@@ -1,4 +1,4 @@
-use curst_core::model::{Auth, Body, KeyPlace, KeyValue, Variable};
+use curst_core::model::{Auth, Body, KeyPlace, KeyValue, Part, Variable};
 use curst_core::secrets::Secret;
 use ratatui::crossterm::event::KeyEvent;
 use ratatui::style::{Modifier, Style};
@@ -47,6 +47,9 @@ pub(crate) fn show_cursor(area: &mut TextArea<'_>, visible: bool) {
 pub(crate) enum Column {
     Name,
     Value,
+
+    /// a multipart part's content type
+    Type,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +67,12 @@ pub(crate) struct Row {
 
     /// a new value typed for a secret, stored when the table is saved
     pub(crate) pending: Option<Secret>,
+
+    /// a multipart part whose value is a file's path
+    pub(crate) file: bool,
+
+    /// a multipart part's content type, empty for the usual one
+    pub(crate) content_type: String,
 }
 
 /// rows of name and value pairs, edited one cell at a time
@@ -75,6 +84,9 @@ pub(crate) struct Table {
 
     /// rows that are only listed, never edited or switched off
     pub(crate) fixed: bool,
+
+    /// the parts of a multipart body, each text or a file, with a type
+    pub(crate) multipart: bool,
 }
 
 impl Table {
@@ -89,12 +101,48 @@ impl Table {
                     secret: false,
                     loaded_name: None,
                     pending: None,
+                    file: false,
+                    content_type: String::new(),
                 })
                 .collect(),
             selected: 0,
             editing: None,
             fixed: false,
+            multipart: false,
         }
+    }
+
+    pub(crate) fn from_parts(parts: &[Part]) -> Self {
+        Self {
+            rows: parts
+                .iter()
+                .map(|p| Row {
+                    name: p.name.clone(),
+                    value: p.value.clone(),
+                    enabled: p.enabled,
+                    secret: false,
+                    loaded_name: None,
+                    pending: None,
+                    file: p.file,
+                    content_type: p.content_type.clone(),
+                })
+                .collect(),
+            multipart: true,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn parts(&self) -> Vec<Part> {
+        self.rows
+            .iter()
+            .map(|row| Part {
+                name: row.name.trim().to_owned(),
+                value: row.value.clone(),
+                file: row.file,
+                content_type: row.content_type.trim().to_owned(),
+                enabled: row.enabled,
+            })
+            .collect()
     }
 
     pub(crate) fn from_variables(variables: &[Variable]) -> Self {
@@ -108,11 +156,14 @@ impl Table {
                     secret: v.secret,
                     loaded_name: Some(v.name.as_str().to_owned()),
                     pending: None,
+                    file: false,
+                    content_type: String::new(),
                 })
                 .collect(),
             selected: 0,
             editing: None,
             fixed: false,
+            multipart: false,
         }
     }
 
@@ -146,6 +197,8 @@ impl Table {
             secret: false,
             loaded_name: None,
             pending: None,
+            file: false,
+            content_type: String::new(),
         });
         self.selected = self.rows.len() - 1;
         self.edit(Column::Name);
@@ -161,6 +214,15 @@ impl Table {
     pub(crate) fn toggle_selected(&mut self) {
         if let Some(row) = self.rows.get_mut(self.selected) {
             row.enabled = !row.enabled;
+        }
+    }
+
+    /// switches the selected part between text and a file
+    pub(crate) fn toggle_kind(&mut self) {
+        self.commit();
+
+        if let Some(row) = self.rows.get_mut(self.selected).filter(|_| self.multipart) {
+            row.file = !row.file;
         }
     }
 
@@ -181,7 +243,9 @@ impl Table {
 
         let (text, placeholder) = match column {
             Column::Name => (&row.name, "name"),
+            Column::Value if row.file => (&row.value, "path"),
             Column::Value => (&row.value, "value"),
+            Column::Type => (&row.content_type, "content type"),
         };
         self.editing = Some((column, single_line(text, placeholder)));
     }
@@ -218,6 +282,7 @@ impl Table {
                 }
             }
             Column::Value => row.value = text,
+            Column::Type => text.trim().clone_into(&mut row.content_type),
         }
 
         if row.name.trim().is_empty() && row.value.is_empty() {
@@ -266,6 +331,8 @@ pub(crate) enum BodyKind {
     Json,
     Text,
     Form,
+    Multipart,
+    File,
 }
 
 impl BodyKind {
@@ -274,7 +341,9 @@ impl BodyKind {
             Self::None => Self::Json,
             Self::Json => Self::Text,
             Self::Text => Self::Form,
-            Self::Form => Self::None,
+            Self::Form => Self::Multipart,
+            Self::Multipart => Self::File,
+            Self::File => Self::None,
         }
     }
 
@@ -284,7 +353,14 @@ impl BodyKind {
             Self::Json => "JSON",
             Self::Text => "text",
             Self::Form => "form",
+            Self::Multipart => "multipart",
+            Self::File => "file",
         }
+    }
+
+    /// a body edited as a table of rows
+    pub(crate) fn table(self) -> bool {
+        matches!(self, Self::Form | Self::Multipart)
     }
 }
 
@@ -304,6 +380,9 @@ pub(crate) fn body_text(text: &str) -> TextArea<'static> {
 pub(crate) enum BodyField {
     Text,
     ContentType,
+
+    /// the path of a file body
+    Path,
 }
 
 const TEXT_TYPE: &str = "text/plain";
@@ -314,6 +393,8 @@ pub(crate) struct BodyEditor {
     pub(crate) text: TextArea<'static>,
     pub(crate) content_type: TextArea<'static>,
     pub(crate) form: Table,
+    pub(crate) parts: Table,
+    pub(crate) path: TextArea<'static>,
     pub(crate) typing: Option<BodyField>,
 }
 
@@ -324,6 +405,8 @@ impl Default for BodyEditor {
             text: multi_line("", "press Enter to write the body"),
             content_type: single_line(TEXT_TYPE, TEXT_TYPE),
             form: Table::default(),
+            parts: Table::from_parts(&[]),
+            path: single_line("", "path to the file"),
             typing: None,
         }
     }
@@ -348,6 +431,14 @@ impl BodyEditor {
                 editor.kind = BodyKind::Form;
                 editor.form = Table::from_pairs(fields);
             }
+            Body::Multipart(parts) => {
+                editor.kind = BodyKind::Multipart;
+                editor.parts = Table::from_parts(parts);
+            }
+            Body::File { path } => {
+                editor.kind = BodyKind::File;
+                editor.path = single_line(path, "path to the file");
+            }
         }
 
         editor
@@ -370,6 +461,27 @@ impl BodyEditor {
                 }
             }
             BodyKind::Form => Body::Form(self.form.pairs()),
+            BodyKind::Multipart => Body::Multipart(self.parts.parts()),
+            BodyKind::File => Body::File {
+                path: text_of(&self.path).trim().to_owned(),
+            },
+        }
+    }
+
+    /// the table of a form or multipart body
+    pub(crate) fn table(&self) -> Option<&Table> {
+        match self.kind {
+            BodyKind::Form => Some(&self.form),
+            BodyKind::Multipart => Some(&self.parts),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn table_mut(&mut self) -> Option<&mut Table> {
+        match self.kind {
+            BodyKind::Form => Some(&mut self.form),
+            BodyKind::Multipart => Some(&mut self.parts),
+            _ => None,
         }
     }
 
@@ -378,6 +490,7 @@ impl BodyEditor {
         match self.typing? {
             BodyField::Text => Some(&mut self.text),
             BodyField::ContentType => Some(&mut self.content_type),
+            BodyField::Path => Some(&mut self.path),
         }
     }
 }
@@ -657,7 +770,51 @@ mod tests {
         body.kind = body.kind.next();
 
         assert_eq!(body.body(), Body::Form(vec![]));
+
+        body.kind = body.kind.next();
+        body.parts.add_row();
+        body.parts
+            .input(KeyEvent::from(ratatui::crossterm::event::KeyCode::Char(
+                'f',
+            )));
+        body.parts.next_cell();
+        body.parts
+            .input(KeyEvent::from(ratatui::crossterm::event::KeyCode::Char(
+                '~',
+            )));
+        body.parts.commit();
+        body.parts.toggle_kind();
+        body.parts.edit(Column::Type);
+        body.parts
+            .input(KeyEvent::from(ratatui::crossterm::event::KeyCode::Char(
+                'x',
+            )));
+        body.parts.commit();
+
+        assert_eq!(
+            body.body(),
+            Body::Multipart(vec![Part {
+                content_type: "x".into(),
+                ..Part::file("f", "~")
+            }])
+        );
+
+        body.kind = body.kind.next();
+        body.path = single_line(" a.bin ", "");
+
+        assert_eq!(
+            body.body(),
+            Body::File {
+                path: "a.bin".into()
+            }
+        );
         assert_eq!(body.kind.next(), BodyKind::None);
+        assert!(BodyKind::Multipart.table() && !BodyKind::File.table());
+
+        // what a body loads as is what it gives back
+        for loaded in [body.body(), Body::Multipart(vec![Part::text("a", "1")])] {
+            assert_eq!(BodyEditor::from_body(&loaded).body(), loaded);
+        }
     }
 
     #[test]

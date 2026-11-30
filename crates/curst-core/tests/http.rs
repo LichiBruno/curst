@@ -912,3 +912,289 @@ fn a_swagger_ui_page_leads_to_its_spec_over_http() {
 
     assert_eq!(base.value, http(&server, "/api"));
 }
+
+/// a server answering one connection after another: first with each of
+/// `redirects` to `/echo`, then with the request it got, as it got it
+fn raw_server(redirects: Vec<u16>) -> String {
+    use std::io::{Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+
+    thread::spawn(move || {
+        let mut redirects = redirects.into_iter();
+
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else {
+                return;
+            };
+            let mut raw = Vec::new();
+            let mut chunk = vec![0; 64 * 1024];
+            let end = loop {
+                let read = stream.read(&mut chunk).unwrap();
+
+                raw.extend_from_slice(&chunk[..read]);
+
+                if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break end + 4;
+                }
+            };
+            let head = String::from_utf8_lossy(&raw[..end]).to_ascii_lowercase();
+            let length: usize = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length:"))
+                .map_or(0, |l| l.trim().parse().unwrap());
+
+            while raw.len() < end + length {
+                let read = stream.read(&mut chunk).unwrap();
+
+                raw.extend_from_slice(&chunk[..read]);
+            }
+
+            let answer = if let Some(code) = redirects.next() {
+                format!(
+                    "HTTP/1.1 {code} Go\r\nLocation: /echo\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                .into_bytes()
+            } else {
+                let mut answer = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    raw.len()
+                )
+                .into_bytes();
+
+                answer.extend_from_slice(&raw);
+                answer
+            };
+
+            stream.write_all(&answer).unwrap();
+        }
+    });
+
+    format!("http://{address}/upload")
+}
+
+/// what the server got: its head, lower case, and its body
+fn echoed(response: &Response) -> (String, Vec<u8>) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("echo");
+
+    response.body.save_to(&path).unwrap();
+
+    let raw = std::fs::read(&path).unwrap();
+    let end = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+
+    (
+        String::from_utf8_lossy(&raw[..end]).to_ascii_lowercase(),
+        raw[end..].to_vec(),
+    )
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+/// a file of `length` bytes that are not all the same, nor all text
+fn file_of(dir: &tempfile::TempDir, name: &str, length: usize) -> (String, Vec<u8>) {
+    let bytes: Vec<u8> = (0..length)
+        .map(|i| u8::try_from(i * 7 % 256).unwrap())
+        .collect();
+    let path = dir.path().join(name);
+
+    std::fs::write(&path, &bytes).unwrap();
+
+    (path.display().to_string(), bytes)
+}
+
+#[test]
+fn multipart_parts_reach_the_server_as_sent() {
+    use curst_core::model::Part;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (path, bytes) = file_of(&dir, "pic.png", 1000);
+    let mut typed = Part::text("note", "{\"a\":1}");
+
+    typed.content_type = "application/json".into();
+
+    let mut off = Part::text("off", "never");
+
+    off.enabled = false;
+
+    let response = send(&Request {
+        method: Method::Post,
+        body: Body::Multipart(vec![
+            Part::text("tag", "one"),
+            Part::file("photo", &path),
+            typed,
+            Part::text("tag", "two"),
+            off,
+        ]),
+        ..get(raw_server(vec![]))
+    })
+    .unwrap();
+    let (head, body) = echoed(&response);
+
+    assert!(
+        head.contains("content-type: multipart/form-data; boundary="),
+        "{head}"
+    );
+    assert!(contains(
+        &body,
+        b"name=\"photo\"; filename=\"pic.png\"\r\nContent-Type: image/png\r\n\r\n"
+    ));
+    assert!(contains(&body, &bytes));
+    assert!(contains(
+        &body,
+        b"name=\"note\"\r\nContent-Type: application/json\r\n\r\n{\"a\":1}"
+    ));
+
+    let one = body.windows(3).position(|w| w == b"one").unwrap();
+    let two = body.windows(3).position(|w| w == b"two").unwrap();
+
+    assert!(one < two);
+    assert!(!contains(&body, b"never"));
+}
+
+#[test]
+fn a_file_body_streams_its_exact_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, bytes) = file_of(&dir, "big.json", 3 * 1024 * 1024);
+    let request = Request {
+        method: Method::Put,
+        body: Body::File { path },
+        ..get(raw_server(vec![]))
+    };
+    let (head, body) = echoed(&send(&request).unwrap());
+
+    assert!(head.starts_with("put /upload"), "{head}");
+    assert!(head.contains("content-type: application/json"), "{head}");
+    assert!(
+        body == bytes,
+        "{} bytes back of {}",
+        body.len(),
+        bytes.len()
+    );
+
+    // a type of its own wins over the one the path gives
+    let typed = Request {
+        headers: vec![KeyValue::new("Content-Type", "text/x")],
+        url: raw_server(vec![]),
+        ..request
+    };
+    let (head, _) = echoed(&send(&typed).unwrap());
+
+    assert!(head.contains("content-type: text/x"), "{head}");
+    assert!(!head.contains("application/json"), "{head}");
+}
+
+#[test]
+fn a_file_that_cannot_be_read_stops_the_request_before_it_goes() {
+    use curst_core::model::Part;
+
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("gone.bin").display().to_string();
+    let cases = [
+        Body::File {
+            path: missing.clone(),
+        },
+        Body::File {
+            path: dir.path().display().to_string(),
+        },
+        Body::Multipart(vec![Part::text("a", "1"), Part::file("f", &missing)]),
+    ];
+
+    // nothing listens there, so a request that went would fail otherwise
+    for body in cases {
+        let err = send(&Request {
+            method: Method::Post,
+            body,
+            ..get("http://127.0.0.1:9/".into())
+        })
+        .unwrap_err();
+
+        assert!(matches!(err, HttpError::File { .. }), "{err:?}");
+    }
+
+    let err = send(&Request {
+        method: Method::Post,
+        body: Body::File { path: missing },
+        ..get("http://127.0.0.1:9/".into())
+    })
+    .unwrap_err();
+
+    assert!(err.to_string().starts_with("body file "), "{err}");
+}
+
+#[test]
+fn a_307_sends_the_files_again_and_a_303_drops_them() {
+    use curst_core::model::Part;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (path, bytes) = file_of(&dir, "data.bin", 100_000);
+    let file = Body::File { path: path.clone() };
+    let parts = Body::Multipart(vec![Part::file("f", &path)]);
+
+    for body in [file, parts] {
+        let again = send(&Request {
+            method: Method::Post,
+            body: body.clone(),
+            ..get(raw_server(vec![307]))
+        })
+        .unwrap();
+        let (head, echoed_body) = echoed(&again);
+
+        assert!(head.starts_with("post /echo"), "{head}");
+        assert!(contains(&echoed_body, &bytes));
+
+        let dropped = send(&Request {
+            method: Method::Post,
+            body,
+            ..get(raw_server(vec![303]))
+        })
+        .unwrap();
+        let (head, echoed_body) = echoed(&dropped);
+
+        assert!(head.starts_with("get /echo"), "{head}");
+        assert_eq!(echoed_body, b"");
+    }
+}
+
+#[test]
+fn cancel_stops_an_upload_in_flight() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, _) = file_of(&dir, "huge.bin", 64 * 1024 * 1024);
+
+    // a server that takes the connection and never reads from it
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/slow", listener.local_addr().unwrap());
+
+    thread::spawn(move || {
+        let _held: Vec<_> = listener.incoming().take(1).collect();
+
+        thread::sleep(Duration::from_secs(10));
+    });
+
+    let cancel = Cancel::new();
+    let trigger = cancel.clone();
+    let canceler = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(300));
+        trigger.cancel();
+    });
+    let started = Instant::now();
+    let err = CurlExecutor::default()
+        .execute(
+            &Request {
+                method: Method::Post,
+                body: Body::File { path },
+                ..get(url)
+            },
+            &cancel,
+            &RedirectRule::Any,
+        )
+        .unwrap_err();
+
+    canceler.join().unwrap();
+
+    assert!(matches!(err, HttpError::Canceled), "{err:?}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+}

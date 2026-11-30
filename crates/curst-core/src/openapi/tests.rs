@@ -953,3 +953,43 @@ mod refreshing {
         );
     }
 }
+
+#[test]
+fn a_multipart_body_becomes_parts_with_files_left_to_choose() {
+    let spec = r#"
+openapi: 3.0.0
+info: { title: Pets, version: "1" }
+servers: [{ url: "https://pets.example" }]
+paths:
+  /photos:
+    post:
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                caption: { type: string, example: rex }
+                photo: { type: string, format: binary }
+      responses: { "200": { description: ok } }
+"#;
+    let converted = converted(spec, None);
+    let request = request(&converted, "POST /photos");
+
+    assert_eq!(
+        request.body,
+        Body::Multipart(vec![
+            crate::model::Part::text("caption", "rex"),
+            crate::model::Part::file("photo", ""),
+        ])
+    );
+    assert!(
+        converted
+            .bundle
+            .warnings
+            .iter()
+            .all(|w| !w.contains("multipart")),
+        "{:?}",
+        converted.bundle.warnings
+    );
+}

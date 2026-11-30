@@ -1,12 +1,18 @@
-use std::io;
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 
-use curl::easy::{Easy2, Handler, HttpVersion, List, SslOpt, WriteError};
+use curl::easy::{
+    Easy2, Form, Handler, HttpVersion, List, ReadError, SeekResult, SslOpt, WriteError,
+};
 
 use super::{
     Cancel, Config, HttpError, HttpExecutor, RedirectRule, Response, ResponseBody, StoppedRedirect,
     Timings,
 };
-use crate::model::{Auth, KeyPlace, KeyValue, Method, Request};
+use crate::model::{
+    Auth, Body, KeyPlace, KeyValue, Method, Part, Request, expand_home, media_type,
+};
 use crate::url;
 
 const USER_AGENT: &str = concat!("curst/", env!("CARGO_PKG_VERSION"));
@@ -28,11 +34,95 @@ impl CurlExecutor {
     }
 }
 
+/// what a request sends: bytes it holds, or files read as they are sent,
+/// again on every hop a redirect keeps the body for
+enum Payload {
+    Bytes(Vec<u8>),
+    File(PathBuf),
+    Form(Vec<Part>),
+}
+
+impl Payload {
+    /// the payload of `body`, its paths with `~` expanded; disabled parts
+    /// and parts with no name are left out
+    fn of(body: &Body) -> Option<Self> {
+        match body {
+            Body::Multipart(parts) => Some(Self::Form(
+                parts
+                    .iter()
+                    .filter(|p| p.enabled && !p.name.is_empty())
+                    .cloned()
+                    .collect(),
+            )),
+            Body::File { path } => Some(Self::File(expand_home(path))),
+            other => other.encode().map(Self::Bytes),
+        }
+    }
+
+    /// every file is there to read, before anything is sent
+    fn check(&self) -> Result<(), HttpError> {
+        match self {
+            Self::Bytes(_) => Ok(()),
+            Self::File(path) => open(path).map(drop),
+            Self::Form(parts) => parts
+                .iter()
+                .filter(|p| p.file)
+                .try_for_each(|p| open(&expand_home(&p.value)).map(drop)),
+        }
+    }
+}
+
+/// `path`, opened to send, and its length
+fn open(path: &Path) -> Result<(File, u64), HttpError> {
+    let fail = |reason: String| HttpError::File {
+        path: path.display().to_string(),
+        reason,
+    };
+    let file = File::open(path).map_err(|e| fail(e.to_string()))?;
+    let metadata = file.metadata().map_err(|e| fail(e.to_string()))?;
+
+    if !metadata.is_file() {
+        return Err(fail("not a file".into()));
+    }
+
+    Ok((file, metadata.len()))
+}
+
+/// the parts as libcurl sends them, each file read as it goes
+fn form(parts: &[Part]) -> Result<Form, HttpError> {
+    let mut form = Form::new();
+
+    for part in parts {
+        let path = expand_home(&part.value);
+        let content_type = match (part.content_type.as_str(), part.file) {
+            ("", true) => media_type(&part.value),
+            (given, _) => given,
+        };
+        let mut adding = form.part(&part.name);
+
+        if part.file {
+            adding.file(&path);
+        } else {
+            adding.contents(part.value.as_bytes());
+        }
+
+        if !content_type.is_empty() {
+            adding.content_type(content_type);
+        }
+
+        adding
+            .add()
+            .map_err(|e| HttpError::Transfer(format!("part {}: {e}", part.name)))?;
+    }
+
+    Ok(form)
+}
+
 /// one request on the way through a chain of redirects
 struct Hop {
     method: Method,
     url: String,
-    body: Option<Vec<u8>>,
+    body: Option<Payload>,
     with_credentials: bool,
 }
 
@@ -48,9 +138,14 @@ impl HttpExecutor for CurlExecutor {
         let mut hop = Hop {
             method: request.method,
             url: first_url(request),
-            body: request.body.encode(),
+            body: Payload::of(&request.body),
             with_credentials: true,
         };
+
+        if let Some(body) = &hop.body {
+            body.check()?;
+        }
+
         let mut timings = Timings::default();
         let mut redirects = 0;
 
@@ -146,12 +241,37 @@ fn perform(
     easy.reset();
     easy.get_mut().clear();
 
+    // a file is opened again on every hop, so a redirect sends it whole
+    let upload = match &hop.body {
+        Some(Payload::File(path)) => {
+            let (file, length) = open(path)?;
+
+            easy.get_mut().upload = Some(file);
+
+            Some(length)
+        }
+        _ => None,
+    };
+    let form = match &hop.body {
+        Some(Payload::Form(parts)) => Some(form(parts)?),
+        _ => None,
+    };
+
     configure(easy, request, hop, config).map_err(|e| map_error(&e))?;
+    send_body(easy, hop, upload, form).map_err(|e| map_error(&e))?;
 
     let outcome = easy.perform();
 
     if let Some(err) = easy.get_mut().io_error.take() {
         return Err(HttpError::Io(err));
+    }
+
+    if let (Some(err), Some(Payload::File(path))) = (easy.get_mut().upload_error.take(), &hop.body)
+    {
+        return Err(HttpError::File {
+            path: path.display().to_string(),
+            reason: err.to_string(),
+        });
     }
 
     if let Err(err) = outcome {
@@ -202,14 +322,6 @@ fn configure(
         (method, _) => easy.custom_request(method.as_str())?,
     }
 
-    match (&hop.body, hop.method) {
-        (_, Method::Head) => {}
-        (Some(bytes), _) => easy.post_fields_copy(bytes)?,
-        // without fields libcurl sends a POST chunked, waiting for a body
-        (None, Method::Post) => easy.post_fields_copy(&[])?,
-        (None, _) => {}
-    }
-
     let credential = |name: &str| {
         ["authorization", "cookie", "proxy-authorization"]
             .iter()
@@ -230,11 +342,14 @@ fn configure(
     let has = |name: &str| request.header(name).next().is_some();
     let body_type = hop.body.as_ref().and(request.body.content_type());
 
+    let multipart = matches!(hop.body, Some(Payload::Form(_)));
+
     match body_type {
         _ if has("content-type") => {}
         Some(content_type) => headers.append(&format!("Content-Type: {content_type}"))?,
-        // libcurl labels every POST as a form unless told otherwise
-        None if hop.method == Method::Post => headers.append("Content-Type:")?,
+        // libcurl labels every POST as a form unless told otherwise, and
+        // writes a multipart body's type itself, with its boundary
+        None if hop.method == Method::Post && !multipart => headers.append("Content-Type:")?,
         None => {}
     }
 
@@ -279,6 +394,46 @@ fn configure(
     }
 
     easy.http_headers(headers)
+}
+
+/// the body of `hop`: its bytes, the file opened for it, `upload` long, or
+/// its form
+fn send_body(
+    easy: &mut Easy2<Collector>,
+    hop: &Hop,
+    upload: Option<u64>,
+    form: Option<Form>,
+) -> Result<(), curl::Error> {
+    if hop.method == Method::Head {
+        return Ok(());
+    }
+
+    match (&hop.body, upload, form) {
+        (Some(Payload::Bytes(bytes)), _, _) => easy.post_fields_copy(bytes),
+        (_, Some(length), _) => {
+            // a body read as it goes is sent as a POST's, whatever the method
+            easy.post(true)?;
+            easy.post_field_size(length)?;
+
+            if hop.method != Method::Post {
+                easy.custom_request(hop.method.as_str())?;
+            }
+
+            Ok(())
+        }
+        (_, _, Some(form)) => {
+            easy.httppost(form)?;
+
+            if hop.method != Method::Post {
+                easy.custom_request(hop.method.as_str())?;
+            }
+
+            Ok(())
+        }
+        // without fields libcurl sends a POST chunked, waiting for a body
+        (None, _, _) if hop.method == Method::Post => easy.post_fields_copy(&[]),
+        _ => Ok(()),
+    }
 }
 
 fn finish(easy: &mut Easy2<Collector>, url: &str) -> Result<Response, curl::Error> {
@@ -337,6 +492,10 @@ struct Collector {
     headers: Vec<(String, String)>,
     body: ResponseBody,
     io_error: Option<io::Error>,
+
+    /// the file a body is read from as it is sent
+    upload: Option<File>,
+    upload_error: Option<io::Error>,
 }
 
 impl Collector {
@@ -348,6 +507,8 @@ impl Collector {
             headers: Vec::new(),
             body: ResponseBody::new(cap),
             io_error: None,
+            upload: None,
+            upload_error: None,
         }
     }
 
@@ -356,6 +517,8 @@ impl Collector {
         self.headers.clear();
         self.body = ResponseBody::new(self.cap);
         self.io_error = None;
+        self.upload = None;
+        self.upload_error = None;
     }
 }
 
@@ -390,5 +553,35 @@ impl Handler for Collector {
 
     fn progress(&mut self, _dltotal: f64, _dlnow: f64, _ultotal: f64, _ulnow: f64) -> bool {
         !self.cancel.is_canceled()
+    }
+
+    fn read(&mut self, data: &mut [u8]) -> Result<usize, ReadError> {
+        if self.cancel.is_canceled() {
+            return Err(ReadError::Abort);
+        }
+
+        let Some(file) = &mut self.upload else {
+            return Ok(0);
+        };
+
+        file.read(data).map_err(|err| {
+            self.upload_error = Some(err);
+
+            ReadError::Abort
+        })
+    }
+
+    // libcurl rewinds to send the body again, as on an auth retry
+    fn seek(&mut self, whence: SeekFrom) -> SeekResult {
+        let rewound = self
+            .upload
+            .as_mut()
+            .is_some_and(|file| file.seek(whence).is_ok());
+
+        if rewound {
+            SeekResult::Ok
+        } else {
+            SeekResult::CantSeek
+        }
     }
 }

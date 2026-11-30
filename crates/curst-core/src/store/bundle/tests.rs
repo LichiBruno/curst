@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::{Auth, Body, KeyValue, Method};
+use crate::model::{Auth, Body, KeyValue, Method, Part};
 use crate::store::{CollectionStore, Paths};
 use crate::vars::VarName;
 
@@ -66,8 +66,15 @@ fn shop(library: &Library) -> Collection {
         },
     )
     .unwrap();
-    dir.create_request(&[], "Health", &Request::default())
-        .unwrap();
+    dir.create_request(
+        &[],
+        "Health",
+        &Request {
+            body: Body::Multipart(vec![Part::text("t", "1"), Part::file("f", "~/a b.png")]),
+            ..Request::default()
+        },
+    )
+    .unwrap();
 
     let mut token = Variable::secret(name("token"));
 

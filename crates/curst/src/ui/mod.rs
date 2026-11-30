@@ -448,9 +448,56 @@ pub(super) fn cell_hints(hints: &mut Hints, column: Column) {
                 .one("next-cell", "to the value")
                 .one("stop-edit", "done");
         }
-        Column::Value => {
+        Column::Value | Column::Type => {
             hints.one("next-cell", "done");
         }
+    }
+}
+
+/// the keys of the request pane, for the tab that shows and its body or
+/// auth kind
+fn request_hints(state: &State, hints: &mut Hints<'_>) {
+    hints.pair("tab.previous", "tab.next", "tab");
+
+    let body = state.request_tab == RequestTab::Body;
+    let table = matches!(state.request_tab, RequestTab::Params | RequestTab::Headers)
+        || (body && state.body.kind.table());
+
+    if table {
+        hints
+            .one("row.add", "add")
+            .one("edit", "edit")
+            .one("row.toggle", "on/off")
+            .one("row.delete", "delete");
+    }
+
+    if body && state.body.kind == BodyKind::Multipart {
+        hints
+            .one("row.kind", "file/text")
+            .one("content-type", "content type");
+    } else if body && state.body.kind == BodyKind::File {
+        hints.one("edit", "edit path");
+    } else if !table
+        && (state.request_tab == RequestTab::Auth && state.auth.kind.field_count() > 0
+            || body && state.body.kind != BodyKind::None)
+    {
+        hints.one("edit", "edit");
+    }
+
+    if state.request_tab == RequestTab::Body && state.body.kind == BodyKind::Text {
+        hints.one("content-type", "content type");
+    }
+
+    if matches!(state.request_tab, RequestTab::Body | RequestTab::Auth) {
+        hints.one("kind", "type");
+    }
+
+    if state.request_tab == RequestTab::Auth && state.current_workspace().is_some() {
+        hints.one("share-auth", "use for the collection");
+    }
+
+    if request::credential_warning(state).is_some() {
+        hints.one("make-secret", "make it a secret");
     }
 }
 
@@ -538,40 +585,7 @@ pub(crate) fn hints(state: &State) -> Vec<Hint> {
                     .one("next-cell", "next field");
             }
         },
-        Focus::Request => {
-            hints.pair("tab.previous", "tab.next", "tab");
-
-            let table = matches!(state.request_tab, RequestTab::Params | RequestTab::Headers)
-                || (state.request_tab == RequestTab::Body && state.body.kind == BodyKind::Form);
-
-            if table {
-                hints
-                    .one("row.add", "add")
-                    .one("edit", "edit")
-                    .one("row.toggle", "on/off")
-                    .one("row.delete", "delete");
-            } else if state.request_tab == RequestTab::Auth && state.auth.kind.field_count() > 0
-                || state.request_tab == RequestTab::Body && state.body.kind != BodyKind::None
-            {
-                hints.one("edit", "edit");
-            }
-
-            if state.request_tab == RequestTab::Body && state.body.kind == BodyKind::Text {
-                hints.one("content-type", "content type");
-            }
-
-            if matches!(state.request_tab, RequestTab::Body | RequestTab::Auth) {
-                hints.one("kind", "type");
-            }
-
-            if state.request_tab == RequestTab::Auth && state.current_workspace().is_some() {
-                hints.one("share-auth", "use for the collection");
-            }
-
-            if request::credential_warning(state).is_some() {
-                hints.one("make-secret", "make it a secret");
-            }
-        }
+        Focus::Request => request_hints(state, &mut hints),
         Focus::Response => {
             hints
                 .pair("tab.previous", "tab.next", "tab")

@@ -237,6 +237,21 @@ pub fn request_lines(request: &Request) -> Vec<String> {
             lines.push("body form".to_owned());
             lines.extend(fields.iter().map(|f| row("  field", f, "=")));
         }
+        Body::Multipart(parts) => {
+            lines.push("body multipart".to_owned());
+            lines.extend(parts.iter().map(|p| {
+                let kind = if p.file { "file" } else { "part" };
+                let typed = if p.content_type.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", p.content_type)
+                };
+                let off = if p.enabled { "" } else { "  (off)" };
+
+                format!("  {kind} {}={}{typed}{off}", p.name, p.value)
+            }));
+        }
+        Body::File { path } => lines.push(format!("body file {path}")),
     }
 
     lines

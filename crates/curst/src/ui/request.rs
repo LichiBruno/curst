@@ -10,7 +10,7 @@ use curst_core::secrets::detect;
 use super::{field, pane, tab_regions, tab_titles};
 use crate::app::{
     AuthKind, BodyField, BodyKind, Column, Field, Focus, Layer, RequestTab, RowCell, State, Table,
-    Target, display,
+    TableRow, Target, display,
 };
 use crate::theme::Theme;
 
@@ -80,8 +80,11 @@ pub(super) fn credential_warning(state: &State) -> Option<String> {
     let reason = match state.request_tab {
         RequestTab::Params => row(&state.params, false),
         RequestTab::Headers => row(&state.headers, true),
-        RequestTab::Body if state.body.kind == BodyKind::Form => row(&state.body.form, false),
-        RequestTab::Body => None,
+        RequestTab::Body => state
+            .body
+            .table()
+            .filter(|t| t.rows.get(t.selected).is_some_and(|r| !r.file))
+            .and_then(|t| row(t, false)),
         RequestTab::Auth => {
             let request = Request {
                 auth: state.auth.auth(),
@@ -138,6 +141,38 @@ fn body(state: &State, focused: bool, frame: &mut Frame, area: Rect) {
             frame,
             content,
         ),
+        BodyKind::Multipart => table(
+            state,
+            &state.body.parts,
+            ["Part", "Value"],
+            focused,
+            &format!("no parts, press {add} to add one"),
+            frame,
+            content,
+        ),
+        BodyKind::File => {
+            let [label_area, field_area] =
+                Layout::horizontal([Constraint::Length(6), Constraint::Fill(1)])
+                    .areas(row_area(content, 0).unwrap_or(content));
+            let style = if focused && state.body.typing == Some(BodyField::Path) {
+                Style::default().add_modifier(Modifier::BOLD)
+            } else {
+                theme.muted
+            };
+
+            frame.render_widget(Paragraph::new(Span::styled("Path:", style)), label_area);
+            frame.render_widget(
+                &*field(
+                    theme,
+                    &state.body.path,
+                    Some(format!(
+                        "press {} to choose the file",
+                        state.key(Layer::Request, "edit")
+                    )),
+                ),
+                field_area,
+            );
+        }
         BodyKind::Json => {
             state.region(content, Target::Text(Field::Body));
             frame.render_widget(&*text, content);
@@ -247,6 +282,43 @@ fn row_area(area: Rect, index: usize) -> Option<Rect> {
     })
 }
 
+/// where a row's cells are: the box, the name and the value, and for a
+/// multipart table also the part's kind and content type
+fn cells(multipart: bool, line: Rect) -> [Rect; 5] {
+    if multipart {
+        return Layout::horizontal([
+            Constraint::Length(4),
+            Constraint::Percentage(25),
+            Constraint::Fill(1),
+            Constraint::Length(4),
+            Constraint::Length(20),
+        ])
+        .spacing(1)
+        .areas(line);
+    }
+
+    let [check, name, value] = Layout::horizontal([
+        Constraint::Length(4),
+        Constraint::Percentage(35),
+        Constraint::Fill(1),
+    ])
+    .spacing(1)
+    .areas(line);
+
+    [check, name, value, Rect::default(), Rect::default()]
+}
+
+/// what an empty cell of `row` says belongs in it, by column
+fn placeholders(row: &TableRow, columns: [&str; 2]) -> [String; 3] {
+    let value = if row.file {
+        "path".to_owned()
+    } else {
+        columns[1].to_lowercase()
+    };
+
+    [columns[0].to_lowercase(), value, "auto".to_owned()]
+}
+
 /// a table of names and values under a line naming its two columns; an
 /// empty cell shows what belongs in it
 pub(super) fn table(
@@ -269,24 +341,21 @@ pub(super) fn table(
         return;
     }
 
-    let cells = |line: Rect| -> [Rect; 3] {
-        Layout::horizontal([
-            Constraint::Length(4),
-            Constraint::Percentage(35),
-            Constraint::Fill(1),
-        ])
-        .spacing(1)
-        .areas(line)
-    };
+    let cells = |line: Rect| cells(table.multipart, line);
     let heading = theme.muted.add_modifier(Modifier::BOLD);
 
     // the line naming the columns, when a row still fits under it
     let top = usize::from(area.height >= 2);
 
     if let Some(line) = row_area(area, 0).filter(|_| top == 1) {
-        let [_, name_area, value_area] = cells(line);
+        let [_, name_area, value_area, kind_area, type_area] = cells(line);
 
-        for (cell, label) in [(name_area, columns[0]), (value_area, columns[1])] {
+        for (cell, label) in [
+            (name_area, columns[0]),
+            (value_area, columns[1]),
+            (kind_area, "Kind"),
+            (type_area, "Type"),
+        ] {
             frame.render_widget(
                 Paragraph::new(Span::styled(label.to_owned(), heading)),
                 cell,
@@ -302,7 +371,7 @@ pub(super) fn table(
             break;
         };
 
-        let [check, name_area, value_area] = cells(line);
+        let [check, name_area, value_area, kind_area, type_area] = cells(line);
 
         state.region(check, Target::Row(index, RowCell::Check));
         state.region(name_area, Target::Row(index, RowCell::Name));
@@ -339,17 +408,25 @@ pub(super) fn table(
             row.value.clone()
         };
 
+        if table.multipart {
+            let kind = if row.file { "file" } else { "text" };
+
+            frame.render_widget(Paragraph::new(Span::styled(kind, style)), kind_area);
+        }
+
+        let [name_label, value_label, type_label] = placeholders(row, columns);
+
         for (column, cell, text, label) in [
-            (Column::Name, name_area, &row.name, columns[0]),
-            (Column::Value, value_area, &value, columns[1]),
+            (Column::Name, name_area, &row.name, name_label),
+            (Column::Value, value_area, &value, value_label),
+            (Column::Type, type_area, &row.content_type, type_label),
         ] {
-            let empty = Span::styled(label.to_lowercase(), style.patch(theme.muted));
+            let empty = Span::styled(label.clone(), style.patch(theme.muted));
 
             match editing {
                 Some((edited, area)) if edited == column => {
                     // a secret's value keeps its own explanation
-                    let placeholder =
-                        (column == Column::Name || !row.secret).then(|| label.to_lowercase());
+                    let placeholder = (column != Column::Value || !row.secret).then_some(label);
 
                     frame.render_widget(&*field(theme, area, placeholder), cell);
                 }

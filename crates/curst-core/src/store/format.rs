@@ -6,8 +6,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
-    Auth, Body, Capture, EnvId, Extract, KeyPlace, KeyValue, Method, Request, Source, SpecOrigin,
-    Step, Variable, Workflow,
+    Auth, Body, Capture, EnvId, Extract, KeyPlace, KeyValue, Method, Part, Request, Source,
+    SpecOrigin, Step, Variable, Workflow,
 };
 use crate::vars::VarName;
 
@@ -69,6 +69,74 @@ pub(crate) enum BodyFile {
         #[serde(default)]
         fields: Vec<PairFile>,
     },
+    Multipart {
+        #[serde(default)]
+        parts: Vec<PartFile>,
+    },
+    File {
+        #[serde(default)]
+        path: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum PartKind {
+    #[default]
+    Text,
+    File,
+}
+
+impl PartKind {
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    fn is_text(&self) -> bool {
+        *self == Self::Text
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct PartFile {
+    name: String,
+
+    #[serde(default)]
+    value: String,
+
+    #[serde(default, skip_serializing_if = "PartKind::is_text")]
+    kind: PartKind,
+
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    content_type: String,
+
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    enabled: bool,
+}
+
+impl From<&Part> for PartFile {
+    fn from(part: &Part) -> Self {
+        Self {
+            name: part.name.clone(),
+            value: part.value.clone(),
+            kind: if part.file {
+                PartKind::File
+            } else {
+                PartKind::Text
+            },
+            content_type: part.content_type.clone(),
+            enabled: part.enabled,
+        }
+    }
+}
+
+impl From<PartFile> for Part {
+    fn from(part: PartFile) -> Self {
+        Self {
+            name: part.name,
+            value: part.value,
+            file: part.kind == PartKind::File,
+            content_type: part.content_type,
+            enabled: part.enabled,
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -238,6 +306,10 @@ impl RequestFile {
             Body::Form(fields) => Some(BodyFile::Form {
                 fields: pairs(fields),
             }),
+            Body::Multipart(parts) => Some(BodyFile::Multipart {
+                parts: parts.iter().map(PartFile::from).collect(),
+            }),
+            Body::File { path } => Some(BodyFile::File { path: path.clone() }),
         };
         let auth = AuthFile::of(&request.auth);
 
@@ -274,6 +346,10 @@ impl RequestFile {
             Some(BodyFile::Form { fields }) => {
                 Body::Form(fields.into_iter().map(KeyValue::from).collect())
             }
+            Some(BodyFile::Multipart { parts }) => {
+                Body::Multipart(parts.into_iter().map(Part::from).collect())
+            }
+            Some(BodyFile::File { path }) => Body::File { path },
         };
         let auth = AuthFile::into_auth(self.auth);
         let request = Request {
@@ -553,6 +629,26 @@ mod tests {
             ),
             (
                 Body::Form(vec![KeyValue::new("a", "1"), off.clone()]),
+                Auth::None,
+            ),
+            (
+                Body::Multipart(vec![
+                    Part::text("a", "1"),
+                    Part {
+                        content_type: "image/png".into(),
+                        ..Part::file("a", "~/pics/{{name}}.png")
+                    },
+                    Part {
+                        enabled: false,
+                        ..Part::text("b", "")
+                    },
+                ]),
+                Auth::None,
+            ),
+            (
+                Body::File {
+                    path: "../dump.bin".into(),
+                },
                 Auth::None,
             ),
         ] {

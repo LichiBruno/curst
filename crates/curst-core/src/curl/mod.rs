@@ -1,8 +1,10 @@
 //! curl commands: a pasted one becomes a request, and a request can be
 //! copied as one
 //!
-//! a command is only read, never run: options that would read a file,
-//! such as `-d @body.json`, are reported and left out
+//! a command is only read, never run, and no file it names is read: a
+//! file to send, as in `-F photo=@cat.png` or `--data-binary @dump`, is kept
+//! as a path, and options whose file would be read into the command, such
+//! as `-d @body.json`, are reported and left out
 
 mod shell;
 
@@ -11,7 +13,9 @@ mod tests;
 
 pub use shell::{ShellError, quote, split};
 
-use crate::model::{Auth, Body, KeyPlace, KeyValue, Method, Request, percent_encode};
+use crate::model::{
+    Auth, Body, KeyPlace, KeyValue, Method, Part, Request, media_type, percent_encode,
+};
 use crate::secrets::Secret;
 use crate::secrets::detect::{self, Place};
 use crate::vars::VarName;
@@ -201,6 +205,8 @@ struct Reading {
     headers: Vec<KeyValue>,
     data: Vec<String>,
     json: Option<String>,
+    parts: Vec<Part>,
+    file: Option<String>,
     get: bool,
     head: bool,
     user: Option<String>,
@@ -229,6 +235,9 @@ impl Reading {
                     None => self.warnings.push(format!("{value:?} is not a header")),
                 },
             },
+            "--data-binary" if value.starts_with('@') => {
+                self.file = Some(value[1..].to_owned());
+            }
             "-d" | "--data" | "--data-binary" | "--data-ascii" => {
                 if value.starts_with('@') {
                     self.warnings
@@ -260,9 +269,13 @@ impl Reading {
             "-A" | "--user-agent" => self.header("User-Agent", &value),
             "-e" | "--referer" => self.header("Referer", &value),
             "--url" => self.url = Some(value),
-            "-F" | "--form" | "--form-string" => self.warnings.push(format!(
-                "{name} {value}: multipart forms are not supported yet"
-            )),
+            "-F" | "--form" => self.form(&value),
+            "--form-string" => match value.split_once('=') {
+                Some((name, text)) => self.parts.push(Part::text(name, text)),
+                None => self
+                    .warnings
+                    .push(format!("--form-string {value}: no name=")),
+            },
             "-x" | "--proxy" => self
                 .warnings
                 .push(format!("{name}: proxies are not supported")),
@@ -274,6 +287,44 @@ impl Reading {
                 "{name}: certificates are set when curst starts, with --cacert"
             )),
         }
+    }
+
+    /// `-F name=value`, `-F name=@path` or `-F name=<path`, each maybe
+    /// quoted and followed by `;type=…`
+    fn form(&mut self, value: &str) {
+        let Some((name, rest)) = value.split_once('=') else {
+            self.warnings.push(format!("-F {value}: no name="));
+
+            return;
+        };
+
+        if rest.starts_with('<') {
+            self.warnings.push(format!(
+                "-F {value}: curst does not read a file into a text part"
+            ));
+
+            return;
+        }
+
+        let (file, rest) = match rest.strip_prefix('@') {
+            Some(path) => (true, path),
+            None => (false, rest),
+        };
+        let (content, options) = form_value(rest);
+        let mut part = Part::text(name, content);
+
+        part.file = file;
+
+        for option in options.split(';').map(str::trim).filter(|o| !o.is_empty()) {
+            match option.split_once('=') {
+                Some(("type", content_type)) => part.content_type = unquote(content_type),
+                _ => self
+                    .warnings
+                    .push(format!("-F {value}: {option} is not kept")),
+            }
+        }
+
+        self.parts.push(part);
     }
 
     /// `--data-urlencode`: `name=content`, `=content` or `content`, the
@@ -337,6 +388,56 @@ fn decode(text: &str) -> String {
     }
 
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// a `-F` value: a `"quoted"` one with `\"` and `\\` escaped, or one that
+/// ends at the first `;`, and what follows it
+fn form_value(text: &str) -> (String, &str) {
+    let Some(quoted) = text.strip_prefix('"') else {
+        return match text.split_once(';') {
+            Some((value, rest)) => (value.to_owned(), rest),
+            None => (text.to_owned(), ""),
+        };
+    };
+
+    let mut value = String::new();
+    let mut chars = quoted.char_indices();
+
+    while let Some((index, c)) = chars.next() {
+        match c {
+            '\\' => {
+                if let Some((_, next)) = chars.next() {
+                    value.push(next);
+                }
+            }
+            '"' => {
+                let rest = &quoted[index + 1..];
+
+                return (value, rest.strip_prefix(';').unwrap_or(rest));
+            }
+            _ => value.push(c),
+        }
+    }
+
+    (value, "")
+}
+
+fn unquote(text: &str) -> String {
+    form_value(text).0
+}
+
+/// `text` as a `-F` value curl reads back the same, quoted when it holds
+/// anything curl would read otherwise
+fn form_quoted(text: &str) -> String {
+    let plain = !text.is_empty()
+        && !text.starts_with(['@', '<', '"'])
+        && !text.contains([';', ',', '"', '\\']);
+
+    if plain {
+        return text.to_owned();
+    }
+
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 /// `a=1&b=2` as pairs, or `None` when it does not look like form data
@@ -506,10 +607,39 @@ fn finish(mut reading: Reading) -> Result<Parsed, CurlError> {
         data
     };
     let declared = content_type.map(|i| headers[i].value.clone());
-    let body = body(reading.json.take(), data, declared.as_deref());
+    let parts = std::mem::take(&mut reading.parts);
+    let file = reading.file.take();
+    let body = if !parts.is_empty() {
+        if data.is_some() || file.is_some() {
+            reading
+                .warnings
+                .push("only the -F parts are sent, not the data".to_owned());
+        }
 
-    // the body's kind says its content type
+        Body::Multipart(parts)
+    } else if let Some(path) = file {
+        if data.is_some() {
+            reading
+                .warnings
+                .push("only the --data-binary file is sent, not the other data".to_owned());
+        }
+
+        Body::File { path }
+    } else {
+        body(reading.json.take(), data, declared.as_deref())
+    };
+
+    // the body's kind says its content type, except a file's when another
+    // one is declared
+    let kept = match &body {
+        Body::File { path } => declared
+            .as_deref()
+            .is_some_and(|d| !d.eq_ignore_ascii_case(media_type(path))),
+        _ => false,
+    };
+
     if body != Body::None
+        && !kept
         && let Some(index) = content_type
     {
         headers.remove(index);
@@ -764,6 +894,13 @@ pub fn emit(request: &Request) -> String {
         } => parts.push(format!("-H {}", quote(&format!("{name}: {value}")))),
     }
 
+    body_options(request, &mut parts);
+
+    parts.join(" \\\n  ")
+}
+
+/// the options that send `request`'s body
+fn body_options(request: &Request, parts: &mut Vec<String>) {
     // --data-raw, so a body starting with @ is never read as a file name
     match &request.body {
         Body::None => {}
@@ -793,9 +930,55 @@ pub fn emit(request: &Request) -> String {
 
             parts.push(format!("--data-raw {}", quote(&encoded.join("&"))));
         }
-    }
+        Body::Multipart(fields) => {
+            for part in fields.iter().filter(|p| p.enabled && !p.name.is_empty()) {
+                let typed = if part.content_type.is_empty() {
+                    String::new()
+                } else {
+                    format!(";type={}", form_quoted(&part.content_type))
+                };
 
-    parts.join(" \\\n  ")
+                parts.push(match (part.file, typed.is_empty()) {
+                    (false, true) => {
+                        format!(
+                            "--form-string {}",
+                            quote(&format!("{}={}", part.name, part.value))
+                        )
+                    }
+                    (true, _) => format!(
+                        "-F {}",
+                        quote(&format!(
+                            "{}=@{}{typed}",
+                            part.name,
+                            form_quoted(&part.value)
+                        ))
+                    ),
+                    (false, false) => format!(
+                        "-F {}",
+                        quote(&format!(
+                            "{}={}{typed}",
+                            part.name,
+                            form_quoted(&part.value)
+                        ))
+                    ),
+                });
+            }
+        }
+        Body::File { path } => {
+            if !request
+                .headers
+                .iter()
+                .any(|h| h.enabled && h.name.eq_ignore_ascii_case("content-type"))
+            {
+                parts.push(format!(
+                    "-H {}",
+                    quote(&format!("Content-Type: {}", media_type(path)))
+                ));
+            }
+
+            parts.push(format!("--data-binary {}", quote(&format!("@{path}"))));
+        }
+    }
 }
 
 /// a credential taken out of an imported request
@@ -871,6 +1054,7 @@ pub fn import(command: &str, taken: impl Fn(&str) -> bool) -> Result<Imported, C
             ),
             Place::FormField(i) => match &mut request.body {
                 Body::Form(fields) => (fields[i].name.clone(), &mut fields[i].value),
+                Body::Multipart(parts) => (parts[i].name.clone(), &mut parts[i].value),
                 _ => continue,
             },
             Place::Password => match &mut request.auth {

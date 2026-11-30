@@ -85,6 +85,7 @@ pub(crate) fn describe(name: &str) -> &'static str {
         "row.add" => "add a row",
         "row.delete" => "delete the row",
         "row.toggle" => "turn the row on or off",
+        "row.kind" => "switch a part between text and file",
         "kind" => "change the body or auth type",
         "save-body" => "save the body to a file",
         "follow" => "follow a redirect that was stopped",
