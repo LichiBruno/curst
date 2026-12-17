@@ -25,6 +25,9 @@ pub(crate) struct Fill {
 
     /// a request to send once the values are stored
     pub(crate) then_send: Option<super::send::Outgoing>,
+
+    /// a spec or Postman collection to fetch once the values are stored
+    pub(crate) then_fetch: Option<super::spec::Job>,
 }
 
 fn field() -> Box<TextArea<'static>> {
@@ -42,6 +45,7 @@ impl Fill {
             selected: 0,
             input: field(),
             then_send,
+            then_fetch: None,
         }
     }
 
@@ -122,6 +126,21 @@ pub(crate) fn open(
     }
 }
 
+/// opens the pop-up for the secrets a fetch needs, and fetches once they
+/// are stored
+pub(crate) fn open_then_fetch(
+    state: &mut State,
+    secrets: Vec<(SecretKey, String)>,
+    job: super::spec::Job,
+) {
+    if !secrets.is_empty() {
+        let mut fill = Fill::new(secrets, None);
+
+        fill.then_fetch = Some(job);
+        state.popup = Some(Popup::Fill(Box::new(fill)));
+    }
+}
+
 /// stores what was typed, and sends the waiting request once it is stored
 fn finish(state: &mut State, fill: Fill) -> Vec<Command> {
     let changes: Vec<SecretChange> = fill
@@ -137,7 +156,7 @@ fn finish(state: &mut State, fill: Fill) -> Vec<Command> {
         return Vec::new();
     }
 
-    super::send::change_secrets_then_send(state, changes, fill.then_send)
+    super::send::change_secrets_then(state, changes, fill.then_send, fill.then_fetch)
 }
 
 /// a key in the pop-up: Enter keeps the value and goes on, the arrows and

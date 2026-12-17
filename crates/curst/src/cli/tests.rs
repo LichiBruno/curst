@@ -44,6 +44,22 @@ impl HttpExecutor for Fake {
     }
 }
 
+fn postman_fixture(name: &str) -> String {
+    format!(
+        "{}/../curst-core/src/postman/fixtures/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    )
+}
+
+fn import_args(source: &str) -> ImportArgs {
+    ImportArgs {
+        source: source.into(),
+        spec: None,
+        env: Vec::new(),
+        only: None,
+    }
+}
+
 fn library() -> (tempfile::TempDir, Library) {
     let dir = tempfile::tempdir().unwrap();
     let library = Library::new(Paths::under(dir.path()));
@@ -117,7 +133,10 @@ fn a_spec_is_imported_and_its_requests_run_by_name() {
         &ImportArgs {
             source: spec.into(),
             spec: None,
+            env: Vec::new(),
+            only: None,
         },
+        &no_passphrase,
     )
     .unwrap();
 
@@ -306,7 +325,10 @@ fn an_export_with_plain_credentials_needs_force() {
         &ImportArgs {
             source: dir.path().join("a.curst.toml").display().to_string(),
             spec: None,
+            env: Vec::new(),
+            only: None,
         },
+        &no_passphrase,
     )
     .unwrap();
 
@@ -382,4 +404,71 @@ fn built_in_variables_get_one_value_per_run_and_unknown_ones_fail() {
     let bad = run::run(&library, &executor, &args("Ids/Bad"), &no_passphrase);
 
     assert!(bad.is_err_and(|f| f.message == "not sent: {{$nope}} not built in"));
+}
+
+#[test]
+fn a_postman_export_is_imported_with_its_environment() {
+    let (_dir, library) = library();
+    let mut args = import_args(&postman_fixture("shop.postman_collection.json"));
+
+    args.env = vec![postman_fixture("shop.postman_environment.json").into()];
+
+    let report = transfer::import(&library, &fake(200, ""), &args, &no_passphrase).unwrap();
+
+    assert!(
+        report.starts_with("imported Shop: 8 requests in 2 folders"),
+        "{report}"
+    );
+    assert!(report.contains("environment in use: Staging"), "{report}");
+    assert!(
+        report.contains("set these secrets in curst before sending: "),
+        "{report}"
+    );
+
+    let (collections, _) = super::load(&library).unwrap();
+    let shop = super::find(&collections, "Shop").unwrap();
+
+    assert!(
+        shop.collection
+            .variables
+            .iter()
+            .filter(|v| v.secret)
+            .all(|v| v.value.is_empty())
+    );
+}
+
+#[test]
+fn a_postman_link_with_an_access_key_is_fetched_without_a_key() {
+    let (_dir, library) = library();
+    let executor = fake(
+        200,
+        include_str!("../../../curst-core/src/postman/fixtures/shop.postman_collection.json"),
+    );
+    let mut args = import_args(
+        "https://api.postman.com/collections/13382743-5c25cfc6-a3e5-4d99-8c9c-3317286df86b?access_key=PMAT-TEST",
+    );
+
+    args.only = Some("11111111-1111-4111-8111-111111111111".into());
+
+    let report = transfer::import(&library, &executor, &args, &no_passphrase).unwrap();
+    let sent = executor.sent.lock().unwrap();
+
+    assert!(
+        report.starts_with("imported Orders: 3 requests"),
+        "{report}"
+    );
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].url.ends_with("?access_key=PMAT-TEST"));
+    assert!(sent[0].header("x-api-key").next().is_none());
+}
+
+#[test]
+fn a_postman_slug_link_says_what_to_copy() {
+    let (_dir, library) = library();
+    let args = import_args(
+        "https://www.postman.com/meta/whatsapp-business-platform/collection/wlk6lh4/whatsapp-cloud-api",
+    );
+    let fail = transfer::import(&library, &fake(200, ""), &args, &no_passphrase).unwrap_err();
+
+    assert!(fail.message.contains("Info panel"), "{}", fail.message);
 }

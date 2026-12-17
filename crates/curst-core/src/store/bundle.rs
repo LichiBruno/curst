@@ -155,6 +155,27 @@ pub struct Bundle {
     pub warnings: Vec<String>,
 }
 
+/// what a spec or a Postman collection became, and what the preview
+/// shows before it is written
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Converted {
+    /// the collection, ready to be written
+    pub bundle: Bundle,
+
+    /// how many requests and folders it holds
+    pub requests: usize,
+
+    /// how many folders it holds
+    pub folders: usize,
+
+    /// the secrets it asks for, by name
+    pub secrets: Vec<String>,
+
+    /// example values that looked like credentials, each as where it was;
+    /// the values are left out and a placeholder takes their place
+    pub credentials: Vec<String>,
+}
+
 fn items_to_file(items: &[Item]) -> Vec<ItemFile> {
     items
         .iter()

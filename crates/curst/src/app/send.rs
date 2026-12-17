@@ -342,7 +342,8 @@ fn retry(state: &mut State, id: Option<u64>) -> Vec<Command> {
                 changes,
                 files,
                 send,
-            } => save_secrets(state, changes, files, send),
+                fetch,
+            } => save_secrets(state, changes, files, send, fetch),
             Then::Migrate { to, passphrase } => start_migration(state, to, passphrase),
             Then::Reveal { editor, key } => reveal(state, editor, key),
         },
@@ -361,16 +362,29 @@ pub(super) fn change_secrets(
     changes: Vec<SecretChange>,
     files: Vec<Command>,
 ) -> Vec<Command> {
-    save_secrets(state, changes, files, None)
+    save_secrets(state, changes, files, None, None)
 }
 
-/// stores secret values, then sends `request` when one waits for them
-pub(super) fn change_secrets_then_send(
+/// stores secret values, writes `files`, then fetches the spec or
+/// collection that waits for them
+pub(super) fn change_secrets_then_fetch(
+    state: &mut State,
+    changes: Vec<SecretChange>,
+    files: Vec<Command>,
+    fetch: Option<super::spec::Job>,
+) -> Vec<Command> {
+    save_secrets(state, changes, files, None, fetch.map(Box::new))
+}
+
+/// stores secret values, then sends the request or fetches the spec that
+/// waits for them
+pub(super) fn change_secrets_then(
     state: &mut State,
     changes: Vec<SecretChange>,
     outgoing: Option<Outgoing>,
+    fetch: Option<super::spec::Job>,
 ) -> Vec<Command> {
-    save_secrets(state, changes, Vec::new(), outgoing)
+    save_secrets(state, changes, Vec::new(), outgoing, fetch.map(Box::new))
 }
 
 fn save_secrets(
@@ -378,6 +392,7 @@ fn save_secrets(
     changes: Vec<SecretChange>,
     files: Vec<Command>,
     send: Option<Outgoing>,
+    fetch: Option<Box<super::spec::Job>>,
 ) -> Vec<Command> {
     if changes.is_empty() {
         return files;
@@ -390,6 +405,7 @@ fn save_secrets(
             changes: changes.clone(),
             files,
             send,
+            fetch,
         },
     });
 
@@ -408,7 +424,12 @@ pub(super) fn changed(state: &mut State, id: u64, result: Result<(), String>) ->
     state.secret_values.clear();
 
     match (result, waiting.then) {
-        (Ok(()), Then::Save { files, send, .. }) => {
+        (
+            Ok(()),
+            Then::Save {
+                files, send, fetch, ..
+            },
+        ) => {
             if state.notice.is_none() {
                 state.notice = Some("secrets saved".into());
             }
@@ -417,6 +438,10 @@ pub(super) fn changed(state: &mut State, id: u64, result: Result<(), String>) ->
 
             if let Some(outgoing) = send {
                 commands.extend(send_request(state, outgoing));
+            }
+
+            if let Some(job) = fetch {
+                commands.extend(super::spec::run(state, *job));
             }
 
             // the files were the last of it: curst can quit now

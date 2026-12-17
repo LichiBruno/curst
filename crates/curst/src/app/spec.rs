@@ -4,7 +4,9 @@
 use curst_core::curl;
 use curst_core::model::{Auth, KeyValue, LocalId, Request, Source, Variable};
 use curst_core::openapi::Converted;
+use curst_core::postman::{self, Link};
 use curst_core::secrets::SecretKey;
+use curst_core::vars::VarName;
 
 use super::popup::{Popup, Purpose};
 use super::send::{Resolved, resolve_in};
@@ -24,6 +26,9 @@ pub(crate) struct Preview {
     /// the furthest it scrolls, as it was last drawn: the wrapped rows
     /// past what fits
     pub(crate) last_scroll: std::cell::Cell<usize>,
+
+    /// whether it is a Postman collection rather than a spec
+    pub(crate) postman: bool,
 }
 
 impl Preview {
@@ -33,6 +38,21 @@ impl Preview {
             source,
             scroll: 0,
             last_scroll: std::cell::Cell::new(0),
+            postman: false,
+        }
+    }
+
+    /// a Postman collection fetched from `location`
+    pub(crate) fn postman(converted: Converted, location: &str) -> Self {
+        Self {
+            postman: true,
+            ..Self::new(
+                converted,
+                Source {
+                    location: location.to_owned(),
+                    ..Source::default()
+                },
+            )
         }
     }
 
@@ -46,10 +66,13 @@ impl Preview {
                 count(c.folders, "folder", "folders"),
                 self.source.location
             ),
-            match c.bundle.environments.len() {
-                0 => "no server is named: set base_url to where the API is".to_owned(),
-                1 => "1 server, as an environment holding the variables".to_owned(),
-                n => format!("{n} servers, an environment each, each holding the variables"),
+            match (self.postman, c.bundle.environments.len()) {
+                (true, n) => count(n, "environment", "environments"),
+                (false, 0) => "no server is named: set base_url to where the API is".to_owned(),
+                (false, 1) => "1 server, as an environment holding the variables".to_owned(),
+                (false, n) => {
+                    format!("{n} servers, an environment each, each holding the variables")
+                }
             },
         ];
 
@@ -62,9 +85,11 @@ impl Preview {
 
         if !c.credentials.is_empty() {
             lines.push(String::new());
+            let example = if self.postman { "" } else { "example " };
+
             lines.push(match c.credentials.len() {
-                1 => "1 example value looked like a credential and was left out:".to_owned(),
-                n => format!("{n} example values looked like credentials and were left out:"),
+                1 => format!("1 {example}value looked like a credential and was left out:"),
+                n => format!("{n} {example}values looked like credentials and were left out:"),
             });
             lines.extend(c.credentials.iter().map(|w| format!("  {w}")));
         }
@@ -119,6 +144,7 @@ pub(crate) fn start(state: &mut State, location: &str) -> Vec<Command> {
         let job = Job {
             target: Target::Import,
             source: stored,
+            kind: Kind::Spec,
         };
 
         // fetched with the values as given, kept with placeholders; the
@@ -144,6 +170,7 @@ pub(crate) fn start(state: &mut State, location: &str) -> Vec<Command> {
                 location,
                 ..Source::default()
             },
+            kind: Kind::Spec,
         },
     )
 }
@@ -271,6 +298,94 @@ pub(crate) enum Target {
 pub(crate) struct Job {
     pub(crate) target: Target,
     pub(crate) source: Source,
+    pub(crate) kind: Kind,
+}
+
+/// what is at a source: a spec, or a Postman collection from the Postman
+/// API
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) enum Kind {
+    #[default]
+    Spec,
+    Postman(Link),
+}
+
+fn postman_key_name() -> VarName {
+    VarName::from_hint(postman::API_KEY_VARIABLE)
+}
+
+/// whether a Postman API key is kept: the global secret that holds it
+pub(crate) fn has_postman_key(state: &State) -> bool {
+    let name = postman_key_name();
+
+    state.globals.iter().any(|v| v.name == name && v.secret)
+}
+
+/// asks for the Postman API key, masked; `then` is fetched once it is kept
+pub(crate) fn ask_postman_key(state: &mut State, then: Option<Link>) {
+    state.popup = Some(Popup::Prompt {
+        purpose: Purpose::PostmanKey(then),
+        input: Box::new(super::editor::masked("PMAK-…")),
+    });
+}
+
+/// keeps `key` as the Postman API key, or removes the one kept when it is
+/// empty, then fetches `then`
+pub(crate) fn set_postman_key(state: &mut State, key: &str, then: Option<Link>) -> Vec<Command> {
+    let name = postman_key_name();
+    let secret = SecretKey::Global { name: name.clone() };
+
+    state.globals.retain(|v| v.name != name);
+
+    let change = if key.is_empty() {
+        state.notice = Some("Postman API key removed".into());
+
+        SecretChange::Delete(secret)
+    } else {
+        state.globals.push(Variable::secret(name));
+        state.notice = Some("Postman API key saved".into());
+
+        SecretChange::Set(secret, curst_core::secrets::Secret::new(key))
+    };
+    let files = vec![Command::SaveGlobals(state.globals.clone())];
+    let fetch = then.filter(|_| !key.is_empty()).map(postman_job);
+
+    super::send::change_secrets_then_fetch(state, vec![change], files, fetch)
+}
+
+/// the job that fetches the collection a link names, the key as a
+/// template so it is resolved, approved and kept out of the source
+fn postman_job(link: Link) -> Job {
+    let headers = if link.needs_key {
+        vec![KeyValue::new(
+            "X-Api-Key",
+            format!("{{{{{}}}}}", postman_key_name()),
+        )]
+    } else {
+        Vec::new()
+    };
+
+    Job {
+        target: Target::Import,
+        source: Source {
+            location: link.url.clone(),
+            headers,
+            picked: None,
+        },
+        kind: Kind::Postman(link),
+    }
+}
+
+/// fetches the Postman collection a link names; without a kept API key,
+/// asks for one first
+pub(crate) fn start_postman(state: &mut State, link: Link) -> Vec<Command> {
+    if link.needs_key && !has_postman_key(state) {
+        ask_postman_key(state, Some(link));
+
+        return Vec::new();
+    }
+
+    run(state, postman_job(link))
 }
 
 /// fetches the spec of `job`: its variables resolved in the collection it
@@ -333,13 +448,13 @@ pub(crate) fn run(state: &mut State, job: Job) -> Vec<Command> {
             }
         }
         Resolved::Blocked(notice) => {
-            state.notice = Some(notice.replacen("not sent", "the spec was not fetched", 1));
+            state.notice = Some(notice.replacen("not sent", not_fetched(&job.kind), 1));
 
             Vec::new()
         }
         Resolved::Empty(empty, notice) => {
-            state.notice = Some(notice.replacen("not sent", "the spec was not fetched", 1));
-            super::fill::open(state, empty, None);
+            state.notice = Some(notice.replacen("not sent", not_fetched(&job.kind), 1));
+            super::fill::open_then_fetch(state, empty, job);
 
             Vec::new()
         }
@@ -356,6 +471,13 @@ pub(crate) fn run(state: &mut State, job: Job) -> Vec<Command> {
                 keys,
             }]
         }
+    }
+}
+
+fn not_fetched(kind: &Kind) -> &'static str {
+    match kind {
+        Kind::Spec => "the spec was not fetched",
+        Kind::Postman(_) => "the collection was not fetched",
     }
 }
 
@@ -392,7 +514,10 @@ fn fetch(state: &mut State, job: Job, pending: Pending) -> Vec<Command> {
     match pending {
         Pending::Fetch { resolved, secrets } => {
             state.spec_fetch = Some(id);
-            state.notice = Some(format!("looking for the spec at {}…", job.source.location));
+            state.notice = Some(match &job.kind {
+                Kind::Spec => format!("looking for the spec at {}…", job.source.location),
+                Kind::Postman(_) => "fetching the collection from Postman…".to_owned(),
+            });
 
             vec![Command::FetchSpec {
                 id,
@@ -400,6 +525,7 @@ fn fetch(state: &mut State, job: Job, pending: Pending) -> Vec<Command> {
                 headers: resolved.headers,
                 secrets,
                 source: job.source,
+                kind: job.kind,
             }]
         }
         Pending::Load {

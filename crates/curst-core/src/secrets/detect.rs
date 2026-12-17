@@ -312,6 +312,64 @@ pub fn detect(request: &Request) -> Vec<Finding> {
     findings
 }
 
+/// a credential [`take_credentials`] took out of a request
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Taken {
+    /// what named it, such as the header or parameter name
+    pub hint: String,
+
+    /// why it was taken
+    pub reason: Reason,
+}
+
+/// takes every value of `request` that looks like a credential out and
+/// puts a `{{name}}` placeholder in its place, an auth scheme such as
+/// `Bearer ` kept in front. `name` gets the hint and the value taken, and
+/// gives the variable to hold it; `None` leaves that value where it is
+pub fn take_credentials(
+    request: &mut Request,
+    mut name: impl FnMut(&str, &str) -> Option<crate::vars::VarName>,
+) -> Vec<Taken> {
+    let mut taken = Vec::new();
+
+    for finding in detect(request) {
+        let (hint, slot): (String, &mut String) = match finding.place {
+            Place::Param(i) => (request.params[i].name.clone(), &mut request.params[i].value),
+            Place::Header(i) => (
+                request.headers[i].name.clone(),
+                &mut request.headers[i].value,
+            ),
+            Place::FormField(i) => match &mut request.body {
+                Body::Form(fields) => (fields[i].name.clone(), &mut fields[i].value),
+                _ => continue,
+            },
+            Place::Password => match &mut request.auth {
+                Auth::Basic { password, .. } => ("password".into(), password),
+                _ => continue,
+            },
+            Place::Token => match &mut request.auth {
+                Auth::Bearer { token } => ("token".into(), token),
+                Auth::ApiKey { name, value, .. } => (name.clone(), value),
+                _ => continue,
+            },
+            Place::UrlUserInfo | Place::UrlQuery(_) => continue,
+        };
+
+        let (scheme, value) = crate::curl::split_scheme(slot);
+        let Some(variable) = name(&hint, value) else {
+            continue;
+        };
+
+        *slot = format!("{scheme}{{{{{variable}}}}}");
+        taken.push(Taken {
+            hint,
+            reason: finding.reason,
+        });
+    }
+
+    taken
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;

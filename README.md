@@ -53,7 +53,7 @@ can be changed in `config.toml`.
 | Anywhere | **Ctrl+R** send, **Ctrl+S** save, **Ctrl+P** palette, **Ctrl+E** environments, **Ctrl+O** settings, **F1** help, **Ctrl+C** quit |
 | Tabs | **Ctrl+T** new, **Ctrl+W** close, **Ctrl+←/→** switch, **Ctrl+1…9** go to, **Ctrl+G** list |
 | Panes | **Tab** next pane, **←/→** tabs, **y** copy the response body, **C** copy as curl |
-| Sidebar | **n** request, **f** folder, **c** collection, **r** rename, **d** delete, **x**/**p** move, **s** settings, **w** workflows, **o** import a spec, **i** import a bundle, **e** export, **u** refresh from the spec, **T** trust |
+| Sidebar | **n** request, **f** folder, **c** collection, **r** rename, **d** delete, **x**/**p** move, **s** settings, **w** workflows, **o** import a spec, **i** import a bundle or a Postman collection, **e** export, **u** refresh from the spec, **T** trust |
 | Request | **Enter** edit, **a** add a row, **d** delete it, **Space** turn it on or off, **t** type of body or auth, **m** make a value a secret, **E** edit the body in `$EDITOR`, **A** use this auth for the whole collection |
 | Response | **PgUp/PgDn**, **g/G** top and bottom, **s** save the body to a file, **f** follow a redirect that was stopped |
 
@@ -63,6 +63,7 @@ can be changed in `config.toml`.
 - [Secrets and trust](docs/secrets.md)
 - [Auth inheritance and workflows](docs/auth-and-workflows.md)
 - [Importing OpenAPI and Swagger specs](docs/openapi.md)
+- [Importing Postman collections](docs/postman.md)
 - [The command line: `curst run`, `import`, `export`, `secrets`](docs/cli.md)
 - [Configuration, keys and themes](docs/config.md)
 

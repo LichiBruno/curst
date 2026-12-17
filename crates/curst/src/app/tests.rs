@@ -4414,6 +4414,183 @@ mod bundles {
     }
 }
 
+mod postman_links {
+    use curst_core::secrets::SecretKey;
+    use curst_core::vars::VarName;
+    use ratatui::crossterm::event::KeyCode;
+
+    use super::*;
+
+    fn importing(text: &str) -> (State, Vec<Command>) {
+        let mut state = State {
+            focus: Focus::Sidebar,
+            ..State::default()
+        };
+
+        press(&mut state, KeyCode::Char('i'));
+        type_text(&mut state, text);
+
+        let commands = press(&mut state, KeyCode::Enter);
+
+        (state, commands)
+    }
+
+    fn key() -> SecretKey {
+        SecretKey::Global {
+            name: VarName::new("postman_api_key").unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_link_asks_for_the_api_key_then_fetches() {
+        let (mut state, commands) = importing("13382743-5c25cfc6-a3e5-4d99-8c9c-3317286df86b");
+
+        assert!(matches!(commands.as_slice(), []));
+        assert!(matches!(
+            &state.popup,
+            Some(Popup::Prompt {
+                purpose: Purpose::PostmanKey(Some(_)),
+                ..
+            })
+        ));
+
+        type_text(&mut state, "PMAK-x");
+
+        let commands = press(&mut state, KeyCode::Enter);
+        let [Command::ChangeSecrets { id, changes }] = commands.as_slice() else {
+            panic!("{commands:?}");
+        };
+
+        assert!(
+            matches!(changes.as_slice(), [SecretChange::Set(k, v)] if *k == key() && v.expose() == "PMAK-x")
+        );
+        assert!(crate::app::has_postman_key(&state));
+
+        let id = *id;
+        let commands = update(&mut state, Action::SecretsChanged { id, result: Ok(()) });
+        let [
+            Command::SaveGlobals(globals),
+            Command::LoadSecrets { id, .. },
+        ] = commands.as_slice()
+        else {
+            panic!("{commands:?}");
+        };
+
+        assert!(
+            globals
+                .iter()
+                .any(|v| v.name.as_str() == "postman_api_key" && v.secret)
+        );
+
+        let id = *id;
+        let commands = update(
+            &mut state,
+            Action::SecretsLoaded {
+                id,
+                values: vec![(key(), Some(curst_core::secrets::Secret::new("PMAK-x")))],
+            },
+        );
+        let [Command::FetchSpec { headers, kind, .. }] = commands.as_slice() else {
+            panic!("{commands:?}");
+        };
+
+        assert_eq!(
+            headers,
+            &[curst_core::model::KeyValue::new("X-Api-Key", "PMAK-x")]
+        );
+        assert!(matches!(kind, crate::app::SpecKind::Postman(_)));
+
+        // the next link goes straight to the key kept
+        state.popup = None;
+        state.focus = Focus::Sidebar;
+        press(&mut state, KeyCode::Char('i'));
+        type_text(&mut state, "13382743-5c25cfc6-a3e5-4d99-8c9c-3317286df86b");
+
+        let commands = press(&mut state, KeyCode::Enter);
+
+        assert!(
+            matches!(commands.as_slice(), [Command::FetchSpec { .. }]),
+            "{commands:?}"
+        );
+        assert!(state.popup.is_none());
+    }
+
+    #[test]
+    fn settings_set_and_remove_the_api_key() {
+        let mut state = State::default();
+
+        update(&mut state, Action::Settings);
+        press(&mut state, KeyCode::Char('p'));
+        type_text(&mut state, "PMAK-y");
+
+        let commands = press(&mut state, KeyCode::Enter);
+
+        assert!(matches!(
+            commands.as_slice(),
+            [Command::ChangeSecrets { changes, .. }]
+                if matches!(changes.as_slice(), [SecretChange::Set(k, _)] if *k == key())
+        ));
+        assert!(crate::app::has_postman_key(&state));
+        assert_eq!(state.notice.as_deref(), Some("Postman API key saved"));
+
+        // an empty key removes it
+        state.waiting = None;
+        update(&mut state, Action::Settings);
+        press(&mut state, KeyCode::Char('p'));
+
+        let commands = press(&mut state, KeyCode::Enter);
+
+        assert!(matches!(
+            commands.as_slice(),
+            [Command::ChangeSecrets { changes, .. }]
+                if matches!(changes.as_slice(), [SecretChange::Delete(k)] if *k == key())
+        ));
+        assert!(!crate::app::has_postman_key(&state));
+    }
+
+    #[test]
+    fn an_access_key_link_is_fetched_as_a_collection() {
+        let (state, commands) = importing(
+            "https://api.postman.com/collections/13382743-5c25cfc6-a3e5-4d99-8c9c-3317286df86b?access_key=PMAT-X 11111111-1111-4111-8111-111111111111",
+        );
+
+        let [
+            Command::FetchSpec {
+                url, headers, kind, ..
+            },
+        ] = commands.as_slice()
+        else {
+            panic!("{commands:?}");
+        };
+
+        assert!(url.ends_with("?access_key=PMAT-X"));
+        assert!(matches!(headers.as_slice(), []));
+        assert!(matches!(
+            kind,
+            crate::app::SpecKind::Postman(link)
+                if link.only.as_deref() == Some("11111111-1111-4111-8111-111111111111")
+        ));
+        assert!(matches!(state.globals.as_slice(), []));
+    }
+
+    #[test]
+    fn a_slug_link_is_not_imported() {
+        let (state, commands) = importing(
+            "https://www.postman.com/meta/whatsapp-business-platform/collection/wlk6lh4/whatsapp-cloud-api",
+        );
+
+        assert!(matches!(commands.as_slice(), []));
+        assert!(
+            state
+                .notice
+                .as_deref()
+                .is_some_and(|n| n.starts_with("not imported: ") && n.contains("Info panel")),
+            "{:?}",
+            state.notice
+        );
+    }
+}
+
 mod undefined {
     use curst_core::model::{EnvId, Environment, Variable};
     use curst_core::vars::VarName;

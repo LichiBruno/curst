@@ -6,9 +6,9 @@ use serde_json::Value;
 
 use super::schema::{as_text, example, skeleton};
 use super::{SpecError, Version, fingerprint, resolve, version};
-use crate::curl::split_scheme;
 use crate::model::{Auth, Body, KeyValue, Method, Request, SpecOrigin, Variable};
-use crate::secrets::detect::{self, Place};
+use crate::secrets::detect;
+pub use crate::store::bundle::Converted;
 use crate::store::bundle::{Bundle, BundleItem};
 use crate::vars::VarName;
 
@@ -16,26 +16,6 @@ use crate::vars::VarName;
 const MAX_OPERATIONS: usize = 5000;
 
 const METHODS: [&str; 7] = ["get", "put", "post", "delete", "options", "head", "patch"];
-
-/// what a spec became, and what the preview shows before it is written
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Converted {
-    /// the collection, ready to be written
-    pub bundle: Bundle,
-
-    /// how many requests and folders it holds
-    pub requests: usize,
-
-    /// how many folders it holds
-    pub folders: usize,
-
-    /// the secrets it asks for, by name
-    pub secrets: Vec<String>,
-
-    /// example values that looked like credentials, each as where it was;
-    /// the values are left out and a placeholder takes their place
-    pub credentials: Vec<String>,
-}
 
 /// what is built while the spec is read
 #[derive(Default)]
@@ -331,35 +311,15 @@ fn form_fields(root: &Value, schema: Option<&Value>) -> Vec<KeyValue> {
 /// takes out every value of `request` that looks like a credential: the
 /// value is dropped, never kept, and a secret placeholder takes its place
 fn without_credentials(request: &mut Request, label: &str, building: &mut Building) {
-    for finding in detect::detect(request) {
-        let (hint, slot): (String, &mut String) = match finding.place {
-            Place::Param(i) => (request.params[i].name.clone(), &mut request.params[i].value),
-            Place::Header(i) => (
-                request.headers[i].name.clone(),
-                &mut request.headers[i].value,
-            ),
-            Place::FormField(i) => match &mut request.body {
-                Body::Form(fields) => (fields[i].name.clone(), &mut fields[i].value),
-                _ => continue,
-            },
-            Place::Password => match &mut request.auth {
-                Auth::Basic { password, .. } => ("password".into(), password),
-                _ => continue,
-            },
-            Place::Token => match &mut request.auth {
-                Auth::Bearer { token } => ("token".into(), token),
-                _ => continue,
-            },
-            Place::UrlUserInfo | Place::UrlQuery(_) => continue,
-        };
+    let taken =
+        detect::take_credentials(request, |hint, _| Some(building.variable(hint, "", true)));
 
-        let variable = building.variable(&hint, "", true);
-        let (scheme, _) = split_scheme(slot);
-
-        *slot = format!("{scheme}{{{{{variable}}}}}");
-        building
-            .credentials
-            .push(format!("{label}: {hint}, {}", finding.reason.describe()));
+    for taken in taken {
+        building.credentials.push(format!(
+            "{label}: {}, {}",
+            taken.hint,
+            taken.reason.describe()
+        ));
     }
 }
 

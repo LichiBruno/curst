@@ -5,11 +5,15 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use curst_core::http::{Cancel, HttpExecutor, RedirectRule};
-use curst_core::model::Source;
+use curst_core::model::{KeyValue, Source};
 use curst_core::openapi::{self, Converted};
-use curst_core::store::{Library, bundle};
+use curst_core::postman;
+use curst_core::secrets::{SecretIndex, SecretKey};
+use curst_core::store::bundle::Bundle;
+use curst_core::store::{CollectionDir, Library, StoreError, bundle};
+use curst_core::vars::VarName;
 
-use super::{ExportArgs, Fail, ImportArgs};
+use super::{Ask, ExportArgs, Fail, ImportArgs};
 
 /// whether the file at `path` is a bundle rather than a spec
 fn is_bundle(path: &Path) -> bool {
@@ -111,45 +115,19 @@ fn first_environment(library: &Library, workspace: &crate::app::Workspace) -> Op
     Some(first.name.clone())
 }
 
-/// imports `args.source` as a new collection and says what came in
-pub(crate) fn import(
+/// what a converted collection brought in, once written
+fn report(
     library: &Library,
-    executor: &dyn HttpExecutor,
-    args: &ImportArgs,
+    converted: Converted,
+    write: impl FnOnce(Converted) -> Result<(CollectionDir, Bundle), StoreError>,
 ) -> Result<String, Fail> {
-    let source = args.source.trim();
     let failed = |e: &dyn std::fmt::Display| Fail::setup(e.to_string());
-    let mut report = String::new();
-
-    if !crate::app::is_url(source) && Path::new(source).is_file() && is_bundle(Path::new(source)) {
-        let (dir, bundle) = library
-            .import_bundle(Path::new(source))
-            .map_err(|e| failed(&e))?;
-
-        let (workspace, _) = crate::storage::open(library, &dir, true).map_err(|e| failed(&e))?;
-
-        let _ = write!(report, "imported {} from the bundle", bundle.name);
-
-        if let Some(env) = first_environment(library, &workspace) {
-            let _ = write!(report, "\n  environment in use: {env}");
-        }
-
-        for warning in &bundle.warnings {
-            let _ = write!(report, "\n  {warning}");
-        }
-
-        return Ok(report);
-    }
-
-    let (converted, source) = spec(executor, source, args.spec.as_deref())?;
     let (requests, folders) = (converted.requests, converted.folders);
     let secrets = converted.secrets.clone();
     let credentials = converted.credentials.clone();
-    let (dir, bundle) = library
-        .import_spec(converted, &source)
-        .map_err(|e| failed(&e))?;
-
+    let (dir, bundle) = write(converted).map_err(|e| failed(&e))?;
     let (workspace, _) = crate::storage::open(library, &dir, true).map_err(|e| failed(&e))?;
+    let mut report = String::new();
 
     let _ = write!(
         report,
@@ -168,7 +146,7 @@ pub(crate) fn import(
     if !credentials.is_empty() {
         let _ = write!(
             report,
-            "\n  {} example values looked like credentials and were left out",
+            "\n  {} values looked like credentials and were left out",
             credentials.len()
         );
     }
@@ -182,6 +160,132 @@ pub(crate) fn import(
     }
 
     Ok(report)
+}
+
+/// the Postman API key: `POSTMAN_API_KEY`, or the global secret curst
+/// keeps, when it is approved for the Postman API
+fn postman_key(library: &Library, ask: Ask<'_>) -> Result<String, Fail> {
+    if let Ok(key) = std::env::var("POSTMAN_API_KEY")
+        && !key.trim().is_empty()
+    {
+        return Ok(key.trim().to_owned());
+    }
+
+    let name = postman::API_KEY_VARIABLE;
+    let missing = || {
+        Fail::setup(format!(
+            "{{{{{name}}}}} has no value: set it as a global secret in curst, or set POSTMAN_API_KEY"
+        ))
+    };
+    let key = SecretKey::Global {
+        name: VarName::new(name).ok_or_else(missing)?,
+    };
+    let index = SecretIndex::new(library.paths().secrets_index_file());
+
+    match index.unapproved(std::slice::from_ref(&key), postman::API_ORIGIN) {
+        Ok(None) => {}
+        Ok(Some(_)) => {
+            return Err(Fail::setup(format!(
+                "{{{{{name}}}}} is not approved for {}: approve it once in curst, or set POSTMAN_API_KEY",
+                postman::API_ORIGIN
+            )));
+        }
+        Err(e) => return Err(Fail::setup(format!("the secrets index: {e}"))),
+    }
+
+    let store = super::open_store(library.paths(), ask)?;
+    let value = store
+        .get(&key)
+        .map_err(|e| Fail::setup(format!("the secrets could not be read: {e}")))?
+        .ok_or_else(missing)?;
+
+    Ok(value.expose().to_owned())
+}
+
+/// the Postman collection a link names, fetched
+fn postman_link(
+    library: &Library,
+    executor: &dyn HttpExecutor,
+    link: &postman::Link,
+    ask: Ask<'_>,
+) -> Result<Converted, Fail> {
+    let headers = if link.needs_key {
+        vec![KeyValue::new("X-Api-Key", postman_key(library, ask)?)]
+    } else {
+        Vec::new()
+    };
+
+    postman::fetch(executor, link, &headers, &Cancel::new()).map_err(Fail::setup)
+}
+
+/// imports `args.source` as a new collection and says what came in
+pub(crate) fn import(
+    library: &Library,
+    executor: &dyn HttpExecutor,
+    args: &ImportArgs,
+    ask: Ask<'_>,
+) -> Result<String, Fail> {
+    let source = args.source.trim();
+    let failed = |e: &dyn std::fmt::Display| Fail::setup(e.to_string());
+    let path = Path::new(source);
+    let local = !crate::app::is_url(source) && path.exists();
+
+    if local && path.is_file() && is_bundle(path) {
+        let (dir, bundle) = library.import_bundle(path).map_err(|e| failed(&e))?;
+
+        let (workspace, _) = crate::storage::open(library, &dir, true).map_err(|e| failed(&e))?;
+        let mut report = format!("imported {} from the bundle", bundle.name);
+
+        if let Some(env) = first_environment(library, &workspace) {
+            let _ = write!(report, "\n  environment in use: {env}");
+        }
+
+        for warning in &bundle.warnings {
+            let _ = write!(report, "\n  {warning}");
+        }
+
+        return Ok(report);
+    }
+
+    if local && postman::looks_like_postman(path) {
+        if args.only.is_some() {
+            return Err(Fail::setup(
+                "--only is for a collection fetched by its link; export the folder from Postman instead",
+            ));
+        }
+
+        let converted = postman::read(path, &args.env).map_err(|e| failed(&e))?;
+
+        return report(library, converted, |c| library.import_postman(c));
+    }
+
+    if !local {
+        let input = match &args.only {
+            Some(only) => format!("{source} {only}"),
+            None => source.to_owned(),
+        };
+
+        if let Some(link) = postman::link::parse(&input) {
+            if !args.env.is_empty() {
+                return Err(Fail::setup(
+                    "--env is for an exported collection; a fetched one comes without environments",
+                ));
+            }
+
+            let link = link.map_err(Fail::setup)?;
+            let converted = postman_link(library, executor, &link, ask)?;
+
+            return report(library, converted, |c| library.import_postman(c));
+        }
+    }
+
+    if !args.env.is_empty() || args.only.is_some() {
+        return Err(Fail::setup("--env and --only are for Postman collections"));
+    }
+
+    let (converted, source) = spec(executor, source, args.spec.as_deref())?;
+
+    report(library, converted, |c| library.import_spec(c, &source))
 }
 
 /// writes the collection `args` names as a bundle

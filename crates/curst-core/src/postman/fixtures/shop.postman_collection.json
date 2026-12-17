@@ -1,0 +1,154 @@
+{
+  "info": {
+    "_postman_id": "0b0a9a63-3a5e-4f5b-9a39-0d6c1a2b3c4d",
+    "name": "Shop",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [{ "key": "token", "value": "fake-collection-token-value", "type": "string" }]
+  },
+  "event": [
+    { "listen": "prerequest", "script": { "type": "text/javascript", "exec": ["console.log('hi')"] } }
+  ],
+  "variable": [
+    { "key": "baseUrl", "value": "https://shop.example.com" },
+    { "key": "api key", "value": "fake-api-key-value" },
+    { "key": "old", "value": "1", "disabled": true }
+  ],
+  "item": [
+    {
+      "name": "Orders",
+      "id": "11111111-1111-4111-8111-111111111111",
+      "auth": {
+        "type": "apikey",
+        "apikey": [
+          { "key": "key", "value": "X-Shop-Key" },
+          { "key": "value", "value": "fake-shop-key-value" },
+          { "key": "in", "value": "header" }
+        ]
+      },
+      "item": [
+        {
+          "name": "List orders",
+          "id": "22222222-2222-4222-8222-222222222222",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Accept", "value": "application/json" },
+              { "key": "X-Trace", "value": "{{$guid}}", "disabled": true }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/orders?page=1&limit=20",
+              "host": ["{{baseUrl}}"],
+              "path": ["orders"],
+              "query": [
+                { "key": "page", "value": "1" },
+                { "key": "limit", "value": "20", "disabled": true }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get order",
+          "id": "33333333-3333-4333-8333-333333333333",
+          "request": {
+            "method": "GET",
+            "auth": { "type": "noauth" },
+            "url": {
+              "raw": "{{baseUrl}}/orders/:orderId",
+              "variable": [{ "key": "orderId", "value": "42" }]
+            }
+          }
+        },
+        {
+          "name": "Nested",
+          "id": "44444444-4444-4444-8444-444444444444",
+          "auth": { "type": "inherit" },
+          "item": [
+            {
+              "name": "Cancel order",
+              "id": "55555555-5555-4555-8555-555555555555",
+              "event": [{ "listen": "test", "script": { "exec": ["pm.test('ok')"] } }],
+              "request": {
+                "method": "POST",
+                "header": [{ "key": "Content-Type", "value": "application/json" }],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\"at\": \"{{$isoTimestamp}}\", \"by\": \"{{api key}}\"}",
+                  "options": { "raw": { "language": "json" } }
+                },
+                "url": "{{baseUrl}}/orders/:orderId/cancel"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Login",
+      "id": "66666666-6666-4666-8666-666666666666",
+      "request": {
+        "method": "POST",
+        "auth": {
+          "type": "basic",
+          "basic": [
+            { "key": "username", "value": "shopper" },
+            { "key": "password", "value": "fake-password-value" }
+          ]
+        },
+        "header": [{ "key": "Authorization", "value": "Bearer fake-header-token-value" }],
+        "body": {
+          "mode": "urlencoded",
+          "urlencoded": [
+            { "key": "user", "value": "shopper" },
+            { "key": "remember", "value": "true", "disabled": true }
+          ]
+        },
+        "url": "{{baseUrl}}/login"
+      }
+    },
+    {
+      "name": "Upload",
+      "request": {
+        "method": "PUT",
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            { "key": "title", "value": "Receipt", "type": "text" },
+            { "key": "file", "src": "/tmp/receipt.pdf", "type": "file" }
+          ]
+        },
+        "url": "{{baseUrl}}/upload"
+      }
+    },
+    {
+      "name": "Search",
+      "request": {
+        "method": "POST",
+        "auth": { "type": "oauth2", "oauth2": [{ "key": "accessToken", "value": "fake-oauth-value" }] },
+        "body": {
+          "mode": "graphql",
+          "graphql": { "query": "{ orders { id } }", "variables": "{\"first\": 10}" }
+        },
+        "url": "{{baseUrl}}/graphql"
+      }
+    },
+    {
+      "name": "Notes",
+      "request": {
+        "method": "POST",
+        "body": { "mode": "raw", "raw": "<note>{{$randomFirstName}}</note>", "options": { "raw": { "language": "xml" } } },
+        "url": "{{baseUrl}}/notes"
+      }
+    },
+    {
+      "name": "Signed",
+      "request": {
+        "method": "GET",
+        "auth": { "type": "awsv4", "awsv4": [] },
+        "url": "{{baseUrl}}/signed"
+      }
+    }
+  ]
+}

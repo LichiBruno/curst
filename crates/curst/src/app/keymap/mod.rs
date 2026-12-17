@@ -364,6 +364,7 @@ pub(crate) fn action(name: &str) -> Option<Action> {
         "share-auth" => Action::ShareAuth,
         "command-line" => Action::CommandLine,
         "updates" => Action::ToggleUpdates,
+        "postman" => Action::PostmanKey,
         _ if name.starts_with("vim.") => {
             return super::vim::Vim::named(&name["vim.".len()..]).map(Action::Vim);
         }

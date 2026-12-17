@@ -912,3 +912,69 @@ fn a_swagger_ui_page_leads_to_its_spec_over_http() {
 
     assert_eq!(base.value, http(&server, "/api"));
 }
+
+#[test]
+fn a_postman_collection_is_fetched_with_the_key_and_unwrapped() {
+    let server = MockServer::start();
+    let collection = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("src/postman/fixtures/shop.postman_collection.json"),
+    )
+    .unwrap();
+    let body = format!("{{\"collection\": {collection}}}");
+    let mock = server.mock(|when, then| {
+        when.method("GET")
+            .path("/collections/abc")
+            .header("x-api-key", "PMAK-test");
+        then.status(200).body(&body);
+    });
+    let link = curst_core::postman::Link {
+        collection: "abc".into(),
+        url: http(&server, "/collections/abc"),
+        needs_key: true,
+        only: None,
+    };
+    let converted = curst_core::postman::fetch(
+        &CurlExecutor::default(),
+        &link,
+        &[KeyValue::new("X-Api-Key", "PMAK-test")],
+        &Cancel::new(),
+    )
+    .unwrap();
+
+    mock.assert();
+    assert_eq!(converted.bundle.name, "Shop");
+    assert_eq!(converted.requests, 8);
+}
+
+#[test]
+fn a_postman_fetch_never_follows_a_redirect_elsewhere() {
+    let server = MockServer::start();
+    let elsewhere = MockServer::start();
+    let followed = elsewhere.mock(|when, then| {
+        when.any_request();
+        then.status(200).body("{}");
+    });
+
+    server.mock(|when, then| {
+        when.path("/collections/abc");
+        then.status(302)
+            .header("Location", http(&elsewhere, "/stolen"));
+    });
+
+    let link = curst_core::postman::Link {
+        collection: "abc".into(),
+        url: http(&server, "/collections/abc"),
+        needs_key: true,
+        only: None,
+    };
+    let result = curst_core::postman::fetch(
+        &CurlExecutor::default(),
+        &link,
+        &[KeyValue::new("X-Api-Key", "PMAK-test")],
+        &Cancel::new(),
+    );
+
+    assert!(result.is_err());
+    followed.assert_calls(0);
+}

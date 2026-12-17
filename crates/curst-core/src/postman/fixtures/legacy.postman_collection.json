@@ -1,0 +1,17 @@
+{
+  "info": {
+    "name": "Legacy",
+    "schema": "https://schema.getpostman.com/json/collection/v2.0.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Me",
+      "request": {
+        "method": "GET",
+        "auth": { "type": "basic", "basic": { "username": "{{user}}", "password": "fake-v2-password" } },
+        "header": "Accept: application/json\nX-Client: curst",
+        "url": "https://legacy.example.com/me"
+      }
+    }
+  ]
+}

@@ -578,6 +578,7 @@ impl Runtime {
         headers: Vec<curst_core::model::KeyValue>,
         secrets: &[SecretKey],
         source: curst_core::model::Source,
+        kind: app::SpecKind,
     ) {
         let spec_fetch = match self.spec_fetch(&url, headers, secrets, false) {
             Ok(spec_fetch) => spec_fetch,
@@ -601,7 +602,22 @@ impl Runtime {
         let results = self.results.clone();
 
         self.workers.push(thread::spawn(move || {
-            let result = fetch_spec(executor.as_ref(), &url, &spec_fetch, source);
+            let result = match kind {
+                app::SpecKind::Spec => fetch_spec(executor.as_ref(), &url, &spec_fetch, source),
+                app::SpecKind::Postman(link) => {
+                    let link = curst_core::postman::Link { url, ..link };
+
+                    curst_core::postman::fetch(
+                        executor.as_ref(),
+                        &link,
+                        &spec_fetch.headers,
+                        &Cancel::new(),
+                    )
+                    .map(|converted| {
+                        Box::new(app::SpecPreview::postman(converted, &source.location))
+                    })
+                }
+            };
             let _ = results.send(Action::SpecFetched { id, result });
         }));
     }
@@ -710,7 +726,8 @@ impl Runtime {
                 headers,
                 secrets,
                 source,
-            } => self.fetch_spec(id, url, headers, &secrets, source),
+                kind,
+            } => self.fetch_spec(id, url, headers, &secrets, source, kind),
             Command::LoadSpec {
                 id,
                 collection,

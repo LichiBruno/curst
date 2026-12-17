@@ -187,6 +187,7 @@ pub(crate) fn refresh(state: &mut State, collection: LocalId) -> Vec<Command> {
         super::spec::Job {
             target: super::spec::Target::Refresh(collection),
             source,
+            kind: super::spec::Kind::Spec,
         },
     )
 }

@@ -31,6 +31,9 @@ pub(crate) enum Purpose {
     ExportBundle(LocalId),
     ImportBundle,
     ImportSpec,
+
+    /// the Postman API key, then the collection to fetch with it, if any
+    PostmanKey(Option<curst_core::postman::Link>),
     ChangeSource(LocalId),
 
     /// where a spec that is not where it was is now, to refresh from it
@@ -49,8 +52,9 @@ impl Purpose {
             Self::RenameEnvironment(..) => "Rename environment",
             Self::MakeSecret(_) => "Name of the new secret",
             Self::ExportBundle(_) => "Export the collection to the file",
-            Self::ImportBundle => "Import a bundle from the file",
+            Self::ImportBundle => "Import a bundle or a Postman collection",
             Self::ImportSpec => "Import an OpenAPI spec: a file, folder or URL",
+            Self::PostmanKey(_) => "Postman API key",
             Self::ChangeSource(_) => "Where the spec of this collection is",
             Self::Relocate(_) => "The spec moved: where is it now?",
         }
@@ -404,7 +408,8 @@ impl Popup {
     pub(crate) fn prompt(purpose: Purpose, text: &str) -> Self {
         let placeholder = match purpose {
             Purpose::SaveBody | Purpose::ExportBundle(_) => "file name",
-            Purpose::ImportBundle => "path to the bundle file",
+            Purpose::ImportBundle => "a bundle, a Postman export or folder, or a Postman link",
+            Purpose::PostmanKey(_) => "PMAK-…",
             Purpose::ImportSpec | Purpose::ChangeSource(_) | Purpose::Relocate(_) => {
                 "a file, a folder, or a URL such as https://api.example.com/docs"
             }
@@ -464,7 +469,8 @@ pub(crate) fn apply(state: &mut State, action: Action) -> Result<Vec<Command>, A
             Action::ConfirmPopup => {
                 let text = text_of(&input).trim().to_owned();
 
-                if text.is_empty() {
+                // an empty key removes the one kept
+                if text.is_empty() && !matches!(purpose, Purpose::PostmanKey(_)) {
                     state.popup = Some(Popup::Prompt { purpose, input });
                 } else {
                     return Ok(confirm_prompt(state, purpose, input, text));
@@ -544,6 +550,11 @@ fn settings_key(state: &mut State, action: Action) -> Result<Vec<Command>, Actio
 
             Ok(super::updates::toggle(state))
         }
+        Action::PostmanKey => {
+            super::spec::ask_postman_key(state, None);
+
+            Ok(Vec::new())
+        }
         Action::NextKeys | Action::NextTheme | Action::SidebarNarrower | Action::SidebarWider => {
             state.popup = Some(Popup::Settings);
 
@@ -599,8 +610,19 @@ fn confirm_prompt(
         Purpose::ExportBundle(collection) => {
             super::sidebar::export(state, collection, PathBuf::from(text))
         }
-        Purpose::ImportBundle => vec![Command::ImportBundle(PathBuf::from(text))],
+        Purpose::ImportBundle => match curst_core::postman::link::parse(&text) {
+            Some(link) if !std::path::Path::new(text.trim()).exists() => match link {
+                Ok(link) => super::spec::start_postman(state, link),
+                Err(message) => {
+                    state.notice = Some(format!("not imported: {message}"));
+
+                    Vec::new()
+                }
+            },
+            _ => vec![Command::ImportBundle(PathBuf::from(text))],
+        },
         Purpose::ImportSpec => super::spec::start(state, &text),
+        Purpose::PostmanKey(then) => super::spec::set_postman_key(state, &text, then),
         Purpose::ChangeSource(collection) => {
             super::refresh::set_source(state, collection, &text, false)
         }

@@ -13,7 +13,7 @@ pub use shell::{ShellError, quote, split};
 
 use crate::model::{Auth, Body, KeyPlace, KeyValue, Method, Request, percent_encode};
 use crate::secrets::Secret;
-use crate::secrets::detect::{self, Place};
+use crate::secrets::detect;
 use crate::vars::VarName;
 
 /// why a command could not be read at all
@@ -862,46 +862,22 @@ pub fn import(command: &str, taken: impl Fn(&str) -> bool) -> Result<Imported, C
     } = parse(command)?;
     let mut credentials: Vec<Credential> = Vec::new();
 
-    for finding in detect::detect(&request) {
-        let (hint, slot): (String, &mut String) = match finding.place {
-            Place::Param(i) => (request.params[i].name.clone(), &mut request.params[i].value),
-            Place::Header(i) => (
-                request.headers[i].name.clone(),
-                &mut request.headers[i].value,
-            ),
-            Place::FormField(i) => match &mut request.body {
-                Body::Form(fields) => (fields[i].name.clone(), &mut fields[i].value),
-                _ => continue,
-            },
-            Place::Password => match &mut request.auth {
-                Auth::Basic { password, .. } => ("password".into(), password),
-                _ => continue,
-            },
-            Place::Token => match &mut request.auth {
-                Auth::Bearer { token } => ("token".into(), token),
-                _ => continue,
-            },
-            // parsing moved these into the parameters and the auth
-            Place::UrlUserInfo | Place::UrlQuery(_) => continue,
-        };
-
-        let base = name_for(&hint);
+    detect::take_credentials(&mut request, |hint, value| {
+        let base = name_for(hint);
         let free =
             |name: &str| !taken(name) && !credentials.iter().any(|c| c.name.as_str() == name);
         let name = std::iter::once(base.clone())
             .chain((2..1000).map(|n| format!("{base}_{n}")))
             .find(|name| free(name))
-            .and_then(|name| VarName::new(&name));
-        let Some(name) = name else {
-            continue;
-        };
+            .and_then(|name| VarName::new(&name))?;
 
-        let (scheme, secret) = split_scheme(slot);
-        let value = Secret::new(secret);
+        credentials.push(Credential {
+            name: name.clone(),
+            value: Secret::new(value),
+        });
 
-        *slot = format!("{scheme}{{{{{name}}}}}");
-        credentials.push(Credential { name, value });
-    }
+        Some(name)
+    });
 
     Ok(Imported {
         request,

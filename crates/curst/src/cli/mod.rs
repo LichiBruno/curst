@@ -32,8 +32,9 @@ pub(crate) enum Command {
     /// status on stderr
     Run(RunArgs),
 
-    /// import an OpenAPI or Swagger spec (a file, a folder or a URL), or a
-    /// bundle file, as a new collection
+    /// import an OpenAPI or Swagger spec (a file, a folder or a URL), a
+    /// Postman collection (an export, a folder or its link), or a bundle
+    /// file, as a new collection
     Import(ImportArgs),
 
     /// write a collection as a bundle file, without its secrets' values
@@ -67,12 +68,22 @@ pub(crate) struct RunArgs {
 #[derive(Debug, Args)]
 pub(crate) struct ImportArgs {
     /// a spec file, a folder holding specs, a URL (a spec or its docs
-    /// page), or a `.curst.toml` bundle
+    /// page), a Postman collection export or a folder holding one, a
+    /// Postman collection link or id, or a `.curst.toml` bundle
     pub(crate) source: String,
 
     /// in a folder with several specs, the one to import, by its path in it
     #[arg(long, value_name = "PATH")]
     pub(crate) spec: Option<String>,
+
+    /// a Postman environment export to import with the collection
+    #[arg(long, value_name = "FILE")]
+    pub(crate) env: Vec<std::path::PathBuf>,
+
+    /// of a Postman collection fetched by its link, only this folder or
+    /// request, by its link or id
+    #[arg(long, value_name = "LINK")]
+    pub(crate) only: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -150,7 +161,8 @@ fn dispatch(command: Command, library: &Library, executor: &dyn HttpExecutor) ->
             Ok(answer.code())
         }
         Command::Import(args) => {
-            let report = transfer::import(library, executor, &args)?;
+            let report =
+                transfer::import(library, executor, &args, &|| passphrase(library.paths()))?;
 
             writeln!(err, "{report}").map_err(io)?;
 

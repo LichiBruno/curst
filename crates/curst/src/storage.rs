@@ -229,8 +229,14 @@ fn transfer(library: &Library, collections: &[Workspace], command: Command) -> O
             Some(Action::Exported(result))
         }
         Command::ImportBundle(path) => {
-            let result = library
-                .import_bundle(&path)
+            let postman = absolute(&path.to_string_lossy());
+            let imported = if curst_core::postman::looks_like_postman(&postman) {
+                curst_core::postman::read(&postman, &[])
+                    .and_then(|converted| library.import_postman(converted))
+            } else {
+                library.import_bundle(&path)
+            };
+            let result = imported
                 .and_then(|(dir, bundle)| {
                     open(library, &dir, true)
                         .map(|(workspace, _)| (Box::new(workspace), bundle.warnings))
@@ -243,8 +249,12 @@ fn transfer(library: &Library, collections: &[Workspace], command: Command) -> O
             Some(Action::SpecRead(read_spec(&location, picked.as_deref())))
         }
         Command::ImportSpec(preview) => {
-            let result = library
-                .import_spec(preview.converted, &preview.source)
+            let imported = if preview.postman {
+                library.import_postman(preview.converted)
+            } else {
+                library.import_spec(preview.converted, &preview.source)
+            };
+            let result = imported
                 .and_then(|(dir, bundle)| {
                     open(library, &dir, true)
                         .map(|(workspace, _)| (Box::new(workspace), bundle.warnings))

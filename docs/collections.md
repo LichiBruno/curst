@@ -104,3 +104,6 @@ names need their values set again.
 
 Before writing a bundle, curst looks for values that seem to be credentials
 typed in as plain text, and asks first.
+
+**i** also imports a Postman collection: an export, a folder holding one with
+its environments, or its link. See [Postman](postman.md).

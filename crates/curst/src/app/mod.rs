@@ -47,7 +47,9 @@ pub(crate) use popup::{Pending, Popup, Purpose, VarTab, VariablesEditor};
 pub(crate) use preferences::{AUTOMATIC_SIDEBAR, PRESETS, Step, known_themes};
 pub(crate) use refresh::{Kind as ReviewKind, Review};
 pub(crate) use save::SaveDialog;
-pub(crate) use spec::{Found as SpecFound, Preview as SpecPreview, is_url};
+pub(crate) use spec::{
+    Found as SpecFound, Kind as SpecKind, Preview as SpecPreview, has_postman_key, is_url,
+};
 pub(crate) use view_model::{ResponseView, display, skip_columns};
 pub(crate) use workflow::StepState;
 pub(crate) use workflow_editor::{Row as WorkflowRow, WorkflowEditor};
@@ -186,6 +188,7 @@ pub(crate) enum Then {
         changes: Vec<SecretChange>,
         files: Vec<Command>,
         send: Option<send::Outgoing>,
+        fetch: Option<Box<spec::Job>>,
     },
 
     /// moving every secret to another backend
@@ -493,6 +496,9 @@ pub(crate) enum Action {
 
     /// turns looking for new versions on or off
     ToggleUpdates,
+
+    /// asks for the Postman API key, kept as a global secret
+    PostmanKey,
 
     /// a newer version is out, as told, with how to get it
     UpdateFound(String),
@@ -949,6 +955,7 @@ pub(crate) enum Command {
         headers: Vec<curst_core::model::KeyValue>,
         secrets: Vec<SecretKey>,
         source: curst_core::model::Source,
+        kind: spec::Kind,
     },
 
     /// loads a collection's spec again from its source, its templates

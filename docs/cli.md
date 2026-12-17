@@ -50,11 +50,17 @@ curst import ./openapi.yaml
 curst import ./services --spec api/v2/openapi.json
 curst import https://api.example.com/docs
 curst import shop.curst.toml
+curst import ./Shop.postman_collection.json --env ./Staging.postman_environment.json
+curst import 12345-5c25cfc6-a3e5-4d99-8c9c-3317286df86b --only <folder id>
 ```
 
-Imports a spec (see [OpenAPI](openapi.md)) or a bundle as a new collection,
-with its first environment in use, and says what came in. In a folder with
-several specs, `--spec` picks one.
+Imports a spec (see [OpenAPI](openapi.md)), a Postman collection (see
+[Postman](postman.md)) or a bundle as a new collection, with its first
+environment in use, and says what came in. In a folder with several specs,
+`--spec` picks one. `--env` adds a Postman environment export, and `--only`
+imports one folder or request of a collection fetched by its link. A fetch
+from the Postman API uses `POSTMAN_API_KEY`, or the secret
+`{{postman_api_key}}` once it is approved for `api.postman.com`.
 
 ## `curst export`
 

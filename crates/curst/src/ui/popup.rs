@@ -1365,6 +1365,16 @@ fn settings(state: &State, frame: &mut Frame) {
         row("Theme", state.theme.name.clone(), "theme", "next theme"),
         sidebar.clone(),
         row("Updates", updates.into(), "updates", switch),
+        row(
+            "Postman",
+            if crate::app::has_postman_key(state) {
+                "API key set".into()
+            } else {
+                "no API key".into()
+            },
+            "postman",
+            "set the API key",
+        ),
         Line::from(""),
         Line::from(vec![
             Span::raw(format!("{:<9}", "Secrets")),
@@ -1399,13 +1409,14 @@ fn settings(state: &State, frame: &mut Frame) {
     state.region(area, Target::Popup);
 
     // each setting's line changes it; the sidebar's keys are buttons
-    let migrate = if state.newer.is_some() { 7 } else { 6 };
+    let newer = usize::from(state.newer.is_some());
 
     for (row, name) in [
         (0, "keys"),
         (1, "theme"),
         (3, "updates"),
-        (migrate, "migrate"),
+        (4 + newer, "postman"),
+        (7 + newer, "migrate"),
     ] {
         line_region(state, inner, row, Target::Run(name.to_owned()));
     }
@@ -1870,6 +1881,7 @@ pub(super) fn hints(state: &State, popup: &Popup) -> Vec<Hint> {
                 .one("theme", "theme")
                 .pair("narrower", "wider", "sidebar")
                 .one("updates", "updates")
+                .one("postman", "Postman key")
                 .one("migrate", "move secrets")
                 .one("close", "close");
         }
