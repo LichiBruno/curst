@@ -4059,6 +4059,85 @@ mod curl {
         assert!(!format!("{:?}", state.request()).contains("k123"));
     }
 
+    fn variable(name: &str, value: &str) -> curst_core::model::Variable {
+        curst_core::model::Variable::new(VarName::new(name).unwrap(), value)
+    }
+
+    /// the auth of the request that a send puts out
+    fn sent_auth(state: &mut State) -> curst_core::model::Auth {
+        let commands = update(state, Action::Send);
+
+        commands
+            .into_iter()
+            .find_map(|command| match command {
+                Command::Send { request, .. } => Some(request.auth),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("not sent: {:?}", state.notice))
+    }
+
+    fn bearer(token: &str) -> curst_core::model::Auth {
+        curst_core::model::Auth::Bearer {
+            token: token.into(),
+        }
+    }
+
+    #[test]
+    fn a_placeholder_is_pasted_as_text_however_often() {
+        let mut state = State::default();
+
+        for _ in 0..2 {
+            let commands = update(
+                &mut state,
+                Action::PasteText(
+                    "curl -X POST 'https://h/<ID>/users' -H 'Authorization: Bearer <OLD_ADMIN_TOKEN>' -d 'user=<USER_ID>'".into(),
+                ),
+            );
+
+            assert!(matches!(commands.as_slice(), []));
+            assert_eq!(state.request().auth, bearer("<OLD_ADMIN_TOKEN>"));
+        }
+
+        assert!(matches!(state.globals.as_slice(), []));
+    }
+
+    #[test]
+    fn a_pasted_variable_gets_its_value() {
+        const USES_TOKEN: &str = "curl https://h -H 'Authorization: Bearer {{token}}'";
+
+        let mut state = State {
+            globals: vec![variable("token", "global")],
+            ..State::default()
+        };
+        let commands = update(&mut state, Action::PasteText(USES_TOKEN.into()));
+
+        assert!(matches!(commands.as_slice(), []));
+        assert_eq!(state.request().auth, bearer("{{token}}"));
+        assert_eq!(sent_auth(&mut state), bearer("global"));
+
+        // the collection at hand has one too, and its own goes first
+        let mut workspace = sample();
+
+        workspace.collection.variables = vec![variable("token", "shop")];
+        state.collection = Some(workspace.id.clone());
+        state.collections = vec![workspace];
+        update(&mut state, Action::PasteText(USES_TOKEN.into()));
+
+        assert_eq!(state.collection, LocalId::new("c1"));
+        assert!(state.open.is_none());
+        assert_eq!(sent_auth(&mut state), bearer("shop"));
+
+        // a command that uses none of them stays outside, and a new secret
+        // never takes the name of a variable that would hide it
+        update(
+            &mut state,
+            Action::PasteText("curl https://h -H 'Authorization: Bearer t0k'".into()),
+        );
+
+        assert_eq!(state.collection, None);
+        assert_eq!(state.request().auth, bearer("{{token_2}}"));
+    }
+
     #[test]
     fn a_command_opens_in_a_tab_of_its_own_when_the_current_one_is_used() {
         let mut state = State::default();

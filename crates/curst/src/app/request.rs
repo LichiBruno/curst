@@ -5,12 +5,12 @@ use curst_core::curl;
 use curst_core::model::{Auth, Item, Request, Variable};
 use curst_core::secrets::detect::{self, Place};
 use curst_core::secrets::{Secret, SecretKey};
-use curst_core::vars::VarName;
+use curst_core::vars::{Scopes, VarName, resolve_request};
 use ratatui::crossterm::event::KeyEvent;
 
 use super::editor::{AuthEditor, BodyEditor, Column, Table, show_cursor, text_of};
 use super::popup::{Popup, Purpose};
-use super::workspace::NodeKey;
+use super::workspace::{NodeKey, Workspace};
 use super::{
     Action, AuthKind, BodyField, BodyKind, Change, Command, Focus, Layer, OpenRequest, PAN,
     RequestTab, SecretChange, State,
@@ -650,9 +650,22 @@ pub(crate) fn is_curl(text: &str) -> bool {
         .is_some_and(|rest| rest.starts_with(char::is_whitespace))
 }
 
-/// a pasted curl command as a request, in a tab of its own outside any
-/// collection; what looks like a credential is kept as a global secret
-/// and the request holds `{{name}}` in its place
+/// whether `request` uses a variable that `workspace` defines, in its
+/// active environment or for the whole collection
+fn uses_variables_of(request: &Request, workspace: &Workspace) -> bool {
+    let (_, names) = resolve_request(request, &Scopes::default());
+
+    workspace
+        .environment_variables()
+        .iter()
+        .chain(&workspace.collection.variables)
+        .any(|v| v.enabled && names.missing.contains(&v.name))
+}
+
+/// a pasted curl command as a request, in a tab of its own; it is in the
+/// collection at hand only when it uses that collection's variables. what
+/// looks like a credential is kept as a global secret and the request holds
+/// `{{name}}` in its place
 fn import_curl(state: &mut State, text: &str) -> Vec<Command> {
     if state.waiting.is_some() {
         state.notice = Some("not imported: secrets are still being stored, try again".into());
@@ -660,8 +673,24 @@ fn import_curl(state: &mut State, text: &str) -> Vec<Command> {
         return Vec::new();
     }
 
-    let globals = state.globals.clone();
-    let taken = |name: &str| globals.iter().any(|v| v.name.as_str() == name);
+    let workspace = state.picked_workspace().filter(|w| w.trusted);
+
+    // a collection's variable would hide a global secret of the same name
+    let taken = |name: &str| {
+        let shared = workspace.into_iter().flat_map(|w| {
+            let environments = w.collection.environments.iter();
+
+            environments
+                .flat_map(|e| &e.variables)
+                .chain(&w.collection.variables)
+        });
+
+        state
+            .globals
+            .iter()
+            .chain(shared)
+            .any(|v| v.name.as_str() == name)
+    };
     let imported = match curl::import(text, taken) {
         Ok(imported) => imported,
         Err(err) => {
@@ -671,11 +700,25 @@ fn import_curl(state: &mut State, text: &str) -> Vec<Command> {
         }
     };
 
+    let collection = workspace
+        .filter(|w| uses_variables_of(&imported.request, w))
+        .map(|w| (w.id.clone(), w.collection.name.clone()));
+
     if !state.is_blank() || state.collection.is_some() {
         super::tabs::new_tab(state);
     }
 
     state.show(&imported.request);
+
+    let source = match collection {
+        Some((id, name)) => {
+            state.collection = Some(id);
+
+            format!("imported from curl, with the variables of {name}")
+        }
+        None => "imported from curl".to_owned(),
+    };
+
     state.focus = Focus::Url;
 
     let names: Vec<String> = imported
@@ -684,15 +727,9 @@ fn import_curl(state: &mut State, text: &str) -> Vec<Command> {
         .map(|c| format!("{{{{{}}}}}", c.name))
         .collect();
     let mut notice = match names.len() {
-        0 => "imported from curl".to_owned(),
-        1 => format!(
-            "imported from curl; {} holds a credential as a secret",
-            names[0]
-        ),
-        _ => format!(
-            "imported from curl; {} hold credentials as secrets",
-            names.join(", ")
-        ),
+        0 => source,
+        1 => format!("{source}; {} holds a credential as a secret", names[0]),
+        _ => format!("{source}; {} hold credentials as secrets", names.join(", ")),
     };
 
     if let Some(first) = imported.warnings.first() {

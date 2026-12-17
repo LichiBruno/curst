@@ -37,7 +37,10 @@ curst flags values that look like credentials: `Authorization` and API-key
 headers, `token` or `api_key` parameters, basic-auth passwords, and known
 shapes such as JWTs and `sk_live_…` keys. A flagged value shows `⚠ …, saved as
 plain text`; **m** turns it into a secret variable and leaves `{{name}}` in its
-place. Imports of curl commands and specs do this on their own.
+place. Imports of curl commands and specs do this on their own. A pasted curl command
+keeps placeholders such as `<TOKEN>`, `$TOKEN` or `YOUR_API_KEY` as text, and a
+`{{name}}` in it gets its value from the variable of that name: the open
+collection's, or a global one.
 
 The check is a heuristic: a credential in an unusual place, such as inside a
 JSON body, can get past it.

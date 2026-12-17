@@ -850,8 +850,50 @@ pub fn split_scheme(value: &str) -> (&str, &str) {
         .unwrap_or(("", value))
 }
 
-/// reads a pasted curl command and takes its credentials out; `taken`
-/// says whether a variable name is already in use where they will be kept
+/// whether a value stands for a credential to fill in, as documentation
+/// writes it: `<TOKEN>`, `{token}`, `$TOKEN`, `YOUR_API_KEY`, `ACCESS_TOKEN`
+/// or `xxxx`; anything that could be a real one is not
+fn is_placeholder(value: &str) -> bool {
+    let value = value.trim();
+    let inside = |open: &str, close: char| {
+        value
+            .strip_prefix(open)
+            .and_then(|rest| rest.strip_suffix(close))
+            .is_some_and(|name| !name.is_empty() && !name.contains(['<', '>', '{', '}']))
+    };
+    let shouted = |name: &str| {
+        name.starts_with(|c: char| c.is_ascii_uppercase())
+            && name.chars().all(|c| c.is_ascii_uppercase() || c == '_')
+    };
+    let words: Vec<String> = value
+        .split(['_', '-', ' '])
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let spelled = words.len() > 1
+        && words
+            .iter()
+            .all(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphabetic()));
+    let names_one = words.iter().any(|w| {
+        matches!(
+            w.as_str(),
+            "token" | "key" | "apikey" | "secret" | "password"
+        )
+    });
+
+    inside("<", '>')
+        || inside("{", '}')
+        || inside("${", '}')
+        || value.strip_prefix('$').is_some_and(shouted)
+        || spelled && names_one && (words[0] == "your" || shouted(value))
+        || value.len() > 2
+            && ["x", "X", "*", "."]
+                .iter()
+                .any(|c| value.replace(c, "").is_empty())
+}
+
+/// reads a pasted curl command and takes its credentials out, leaving
+/// placeholders such as `<TOKEN>` as they are; `taken` says whether a
+/// variable name is already in use where they will be kept
 ///
 /// # Errors
 /// as [`parse`]
@@ -863,6 +905,10 @@ pub fn import(command: &str, taken: impl Fn(&str) -> bool) -> Result<Imported, C
     let mut credentials: Vec<Credential> = Vec::new();
 
     detect::take_credentials(&mut request, |hint, value| {
+        if is_placeholder(value) {
+            return None;
+        }
+
         let base = name_for(hint);
         let free =
             |name: &str| !taken(name) && !credentials.iter().any(|c| c.name.as_str() == name);

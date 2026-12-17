@@ -294,6 +294,53 @@ fn credentials_become_placeholders() {
 }
 
 #[test]
+fn placeholders_stay_as_text() {
+    let token = |value: &str| {
+        let command = format!("curl https://h -H 'Authorization: Bearer {value}'");
+        let imported = import(&command, |_| false).unwrap();
+
+        (imported.request.auth, imported.credentials.len())
+    };
+
+    for value in [
+        "<OLD_ADMIN_TOKEN>",
+        "<your token>",
+        "{token}",
+        "{{token}}",
+        "$TOKEN",
+        "${ACCESS_TOKEN}",
+        "YOUR_TOKEN",
+        "your-api-key",
+        "ACCESS_TOKEN",
+        "xxxx",
+        "***",
+    ] {
+        let kept = Auth::Bearer {
+            token: value.into(),
+        };
+
+        assert_eq!(token(value), (kept, 0), "{value}");
+    }
+
+    for value in [
+        "t0k",
+        "abc",
+        "$ecret",
+        "ABCDEF",
+        "YOUR_TOKEN_1",
+        "correct-horse-battery",
+        "my-secret-word",
+        "EAAG<x>",
+    ] {
+        let replaced = Auth::Bearer {
+            token: "{{token}}".into(),
+        };
+
+        assert_eq!(token(value), (replaced, 1), "{value}");
+    }
+}
+
+#[test]
 fn names_come_from_what_they_were_called() {
     assert_eq!(name_for("X-Api-Key"), "x_api_key");
     assert_eq!(name_for("  "), "secret");
