@@ -317,6 +317,7 @@ pub(crate) fn place(area: &mut TextArea<'static>, row: u16, col: u16) {
     let row = u16::try_from(at.0).unwrap_or(u16::MAX);
     let col = u16::try_from(at.1).unwrap_or(u16::MAX);
 
+    area.cancel_selection();
     area.move_cursor(CursorMove::Jump(row, col));
 }
 

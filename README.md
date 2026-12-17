@@ -52,7 +52,8 @@ can be changed in `config.toml`.
 |---|---|
 | Anywhere | **Ctrl+R** send, **Ctrl+S** save, **Ctrl+P** palette, **Ctrl+E** environments, **Ctrl+O** settings, **F1** help, **Ctrl+C** quit |
 | Tabs | **Ctrl+T** new, **Ctrl+W** close, **Ctrl+←/→** switch, **Ctrl+1…9** go to, **Ctrl+G** list |
-| Panes | **Tab** next pane, **←/→** tabs, **y** copy the response body, **C** copy as curl |
+| Panes | **Tab** next pane, **←/→** tabs, **y** copy what the pane shows, **C** copy as curl |
+| Text fields | **Cmd+A** select all, **Cmd+C** copy the selection, in terminals that pass Cmd on |
 | Sidebar | **n** request, **f** folder, **c** collection, **r** rename, **d** delete, **x**/**p** move, **s** settings, **w** workflows, **o** import a spec, **i** import a bundle or a Postman collection, **e** export, **u** refresh from the spec, **T** trust |
 | Request | **Enter** edit, **a** add a row, **d** delete it, **Space** turn it on or off, **t** type of body or auth, **m** make a value a secret, **E** edit the body in `$EDITOR`, **A** use this auth for the whole collection |
 | Response | **PgUp/PgDn**, **g/G** top and bottom, **s** save the body to a file, **f** follow a redirect that was stopped |

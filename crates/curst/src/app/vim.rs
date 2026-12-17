@@ -113,7 +113,7 @@ impl State {
     }
 
     /// the field the focus is in, if it is one
-    fn field_mut(&mut self) -> Option<&mut TextArea<'static>> {
+    pub(super) fn field_mut(&mut self) -> Option<&mut TextArea<'static>> {
         match self.focus {
             Focus::Url => Some(&mut self.url),
             Focus::Request => match self.request_tab {
@@ -311,6 +311,13 @@ fn on_text(area: &mut TextArea<'_>, key: Vim) -> bool {
 
 /// a vim key in a field
 pub(crate) fn apply(state: &mut State, key: Vim) -> Vec<Command> {
+    // a motion would stretch a selection, and typing would replace it
+    if !matches!(key, Vim::DeleteChar | Vim::DeleteBack)
+        && let Some(area) = state.field_mut()
+    {
+        area.cancel_selection();
+    }
+
     match key {
         Vim::Normal => {
             state.vim_insert = false;

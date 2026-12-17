@@ -38,7 +38,7 @@ installed it, and Settings shows it too.
 ## Keys
 
 A binding is `"<layer>.<action>"`, and one key or a list of them. Keys are
-written like `ctrl+s`, `shift+tab`, `f1`, `G`, or a sequence such as `g g`.
+written like `ctrl+s`, `shift+tab`, `cmd+c`, `f1`, `G`, or a sequence such as `g g`.
 The help (**F1**) lists every action with its layer and its keys, and the
 palette (**Ctrl+P**) shows them next to each action. A binding that cannot be
 read is reported and skipped; `curst --default-keys` starts with the standard

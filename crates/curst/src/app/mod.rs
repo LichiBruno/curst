@@ -1,6 +1,7 @@
 mod autosave;
 mod collection;
 mod command;
+mod copy;
 mod editor;
 mod fill;
 mod keymap;
@@ -692,8 +693,11 @@ pub(crate) enum Action {
     /// text pasted into the terminal
     PasteText(String),
 
-    /// copies the response tab's content, or the request as a curl command
-    CopyResponse,
+    /// copies what the pane with the focus shows, the text selected in a
+    /// field, or the request as a curl command
+    Copy,
+    CopySelection,
+    SelectAll,
     CopyCurl,
 
     /// a collection to a bundle file, or a bundle file to a collection
@@ -1083,7 +1087,14 @@ fn apply(state: &mut State, action: Action) -> Vec<Command> {
         | Action::Workflows
         | Action::RefreshSpec => return open_popup(state, &action),
         Action::PasteText(text) => return request::paste(state, &text),
-        Action::CopyResponse | Action::CopyCurl => return copy(state, &action),
+        Action::Copy => return copy::pane(state),
+        Action::CopySelection => return copy::selection(state),
+        Action::SelectAll => {
+            if let Some(field) = state.field_mut() {
+                field.select_all();
+            }
+        }
+        Action::CopyCurl => return copy::curl(state),
         Action::EditBody => return request::edit_body(state),
         Action::Save => return save(state),
         Action::Cancel => return cancel(state),
@@ -1129,59 +1140,6 @@ fn apply(state: &mut State, action: Action) -> Vec<Command> {
     }
 
     Vec::new()
-}
-
-/// terminals may cut a copy longer than this
-const COPY_LIMIT: usize = 100 * 1024;
-
-/// copies the response body, or the request as a curl command
-fn copy(state: &mut State, action: &Action) -> Vec<Command> {
-    if matches!(action, Action::CopyCurl) {
-        copy_curl(state)
-    } else {
-        copy_response(state)
-    }
-}
-
-/// copies the request as a curl command, with `{{name}}` for every
-/// variable, so no secret value goes with it
-fn copy_curl(state: &mut State) -> Vec<Command> {
-    state.notice =
-        Some("the request went to the clipboard as curl, with variables as {{name}}".into());
-
-    let request = state.with_inherited_auth(state.request());
-
-    vec![Command::Copy(curst_core::curl::emit(&request))]
-}
-
-/// copies the response body, whichever tab shows, without borders or notes
-fn copy_response(state: &mut State) -> Vec<Command> {
-    let Some(Outcome::Response(view)) = &state.outcome else {
-        state.notice = Some("there is no response to copy".into());
-
-        return Vec::new();
-    };
-
-    match view.copy_body() {
-        Err(why) => {
-            state.notice = Some(why.into());
-
-            Vec::new()
-        }
-        Ok((text, cut)) => {
-            let mut notice = "the response body went to the clipboard".to_owned();
-
-            if cut {
-                notice.push_str(", only the part kept in memory; save it for all of it");
-            } else if text.len() > COPY_LIMIT {
-                notice.push_str("; some terminals cut copies this long");
-            }
-
-            state.notice = Some(notice);
-
-            vec![Command::Copy(text)]
-        }
-    }
 }
 
 /// the next or previous tab of the pane with the focus

@@ -9,11 +9,16 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 /// equal however the terminal reports it: a letter carries its case and
 /// no Shift, and Shift+Tab is always `BackTab`
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[allow(clippy::struct_excessive_bools)]
 pub(crate) struct Chord {
     pub(crate) code: KeyCode,
     pub(crate) ctrl: bool,
     pub(crate) alt: bool,
     pub(crate) shift: bool,
+
+    /// Cmd on a Mac, Super elsewhere; only kept with a character, and only
+    /// reported by terminals with the extended keyboard protocol
+    pub(crate) cmd: bool,
 }
 
 impl Chord {
@@ -23,6 +28,7 @@ impl Chord {
             ctrl: false,
             alt: false,
             shift: false,
+            cmd: false,
         }
     }
 
@@ -33,6 +39,7 @@ impl Chord {
             ctrl: true,
             alt: false,
             shift: false,
+            cmd: false,
         }
     }
 
@@ -43,6 +50,7 @@ impl Chord {
             ctrl: false,
             alt: false,
             shift: true,
+            cmd: false,
         }
     }
 
@@ -55,39 +63,46 @@ impl Chord {
         let ctrl = event.modifiers.contains(KeyModifiers::CONTROL);
         let alt = event.modifiers.contains(KeyModifiers::ALT);
         let shift = event.modifiers.contains(KeyModifiers::SHIFT);
+        let cmd = event.modifiers.contains(KeyModifiers::SUPER);
 
         match event.code {
-            // a typed character already shows Shift in its case; with Ctrl,
-            // terminals differ in reporting it, so it is folded to lower case
-            KeyCode::Char(c) if ctrl => Self {
+            // a typed character already shows Shift in its case; with Ctrl or
+            // Cmd, terminals differ in reporting it, so it is folded to lower
+            // case
+            KeyCode::Char(c) if ctrl || cmd => Self {
                 code: KeyCode::Char(c.to_ascii_lowercase()),
                 ctrl,
                 alt,
                 shift: false,
+                cmd,
             },
             KeyCode::Char(c) => Self {
                 code: KeyCode::Char(c),
                 ctrl,
                 alt,
                 shift: false,
+                cmd: false,
             },
             KeyCode::BackTab => Self {
                 code: KeyCode::BackTab,
                 ctrl,
                 alt,
                 shift: false,
+                cmd: false,
             },
             KeyCode::Tab if shift => Self {
                 code: KeyCode::BackTab,
                 ctrl,
                 alt,
                 shift: false,
+                cmd: false,
             },
             code => Self {
                 code,
                 ctrl,
                 alt,
                 shift,
+                cmd: false,
             },
         }
     }
@@ -114,6 +129,7 @@ impl Chord {
                 "ctrl" | "control" => chord.ctrl = true,
                 "alt" | "option" | "meta" => chord.alt = true,
                 "shift" => chord.shift = true,
+                "cmd" | "command" | "super" => chord.cmd = true,
                 _ => return Err(bad()),
             }
         }
@@ -157,13 +173,15 @@ impl Chord {
 
         // a character carries Shift in its case, as `from_event` reads it
         if let KeyCode::Char(c) = chord.code {
-            if chord.ctrl {
+            if chord.ctrl || chord.cmd {
                 chord.code = KeyCode::Char(c.to_ascii_lowercase());
             } else if chord.shift {
                 chord.code = KeyCode::Char(c.to_ascii_uppercase());
             }
 
             chord.shift = false;
+        } else if chord.cmd {
+            return Err(format!("{text:?}: cmd only goes with a character"));
         }
 
         Ok(chord)
@@ -172,6 +190,10 @@ impl Chord {
 
 impl fmt::Display for Chord {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.cmd {
+            f.write_str("Cmd+")?;
+        }
+
         if self.ctrl {
             f.write_str("Ctrl+")?;
         }
@@ -186,7 +208,9 @@ impl fmt::Display for Chord {
 
         match self.code {
             KeyCode::Char(' ') => f.write_str("Space"),
-            KeyCode::Char(c) if self.ctrl || self.alt => write!(f, "{}", c.to_ascii_uppercase()),
+            KeyCode::Char(c) if self.ctrl || self.alt || self.cmd => {
+                write!(f, "{}", c.to_ascii_uppercase())
+            }
             KeyCode::Char(c) => write!(f, "{c}"),
             KeyCode::Enter => f.write_str("Enter"),
             KeyCode::Esc => f.write_str("Esc"),
@@ -272,6 +296,14 @@ mod tests {
             Chord::from_event(event(KeyCode::Up, KeyModifiers::SHIFT)),
             Chord::shift(KeyCode::Up)
         );
+        assert_eq!(
+            Chord::from_event(event(KeyCode::Char('c'), KeyModifiers::SUPER)),
+            Chord::parse("cmd+c").unwrap()
+        );
+        assert_eq!(
+            Chord::from_event(event(KeyCode::Enter, KeyModifiers::SUPER)),
+            Chord::key(KeyCode::Enter)
+        );
     }
 
     #[test]
@@ -305,12 +337,20 @@ mod tests {
                 },
                 "Alt+X",
             ),
+            (
+                "cmd+c",
+                Chord {
+                    cmd: true,
+                    ..Chord::char('c')
+                },
+                "Cmd+C",
+            ),
         ] {
             assert_eq!(Chord::parse(text), Ok(chord), "{text}");
             assert_eq!(chord.to_string(), shown, "{text}");
         }
 
-        for bad in ["", "hyper+x", "xyz", "ctrl+", "f99x"] {
+        for bad in ["", "hyper+x", "xyz", "ctrl+", "f99x", "cmd+up"] {
             assert!(Chord::parse(bad).is_err(), "{bad}");
         }
     }

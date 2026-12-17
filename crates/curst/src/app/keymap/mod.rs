@@ -351,7 +351,9 @@ pub(crate) fn action(name: &str) -> Option<Action> {
         "env.variables" => Action::EditVariables,
         "migrate" => Action::Migrate,
         "help" => Action::Help,
-        "copy" => Action::CopyResponse,
+        "copy" => Action::Copy,
+        "copy-selection" => Action::CopySelection,
+        "select-all" => Action::SelectAll,
         "copy-curl" => Action::CopyCurl,
         "export" => Action::ExportCollection,
         "import" => Action::ImportCollection,
@@ -726,13 +728,18 @@ pub(crate) fn action_for(state: &State, key: KeyEvent) -> Vec<Action> {
         .map(|k| Chord::from_event(*k))
         .collect();
 
-    keys.push(Chord::from_event(key));
+    let chord = Chord::from_event(key);
+
+    // an unbound Cmd shortcut is not text
+    let typed = text && !chord.cmd;
+
+    keys.push(chord);
 
     match keymap.lookup(&layers, &keys) {
         Lookup::Exact(name) => action(&name).into_iter().collect(),
         Lookup::Prefix => vec![Action::Pending(key)],
         Lookup::Nothing if state.pending_keys.is_empty() => {
-            if text {
+            if typed {
                 vec![Action::Type(key)]
             } else {
                 Vec::new()
@@ -748,10 +755,10 @@ pub(crate) fn action_for(state: &State, key: KeyEvent) -> Vec<Action> {
                 actions.extend(state.pending_keys.iter().map(|k| Action::Type(*k)));
             }
 
-            match keymap.lookup(&layers, &[Chord::from_event(key)]) {
+            match keymap.lookup(&layers, &[chord]) {
                 Lookup::Exact(name) => actions.extend(action(&name)),
                 Lookup::Prefix => actions.push(Action::Pending(key)),
-                Lookup::Nothing if text => actions.push(Action::Type(key)),
+                Lookup::Nothing if typed => actions.push(Action::Type(key)),
                 Lookup::Nothing => {}
             }
 

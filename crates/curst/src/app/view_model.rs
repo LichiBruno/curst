@@ -84,7 +84,7 @@ impl ResponseView {
 
     /// the body as text to copy, JSON pretty-printed and without the notes
     /// curst adds, and whether it was cut short when it arrived
-    pub(crate) fn copy_body(&self) -> Result<(String, bool), &'static str> {
+    fn copy_body(&self) -> Result<(String, bool), &'static str> {
         let body = &self.response.body;
 
         if self.response.kind() == BodyKind::Binary {
@@ -102,6 +102,42 @@ impl ResponseView {
         .unwrap_or_else(|| String::from_utf8_lossy(body.preview()).into_owned());
 
         Ok((text, body.is_truncated()))
+    }
+
+    /// what `tab` shows as text to copy, as it arrived rather than as it
+    /// is drawn, and whether the body in it was cut short
+    pub(crate) fn copy(&self, tab: ResponseTab) -> Result<(String, bool), &'static str> {
+        let headers = || {
+            self.response
+                .headers
+                .iter()
+                .map(|(name, value)| format!("{name}: {value}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+
+        match tab {
+            ResponseTab::Body => self.copy_body(),
+            ResponseTab::Headers if self.response.headers.is_empty() => {
+                Err("the response has no headers")
+            }
+            ResponseTab::Headers => Ok((headers(), false)),
+            ResponseTab::Timing => Ok((self.timing.join("\n"), false)),
+            ResponseTab::Raw => {
+                let body = &self.response.body;
+                let binary = self.response.kind() == BodyKind::Binary;
+                let text = if binary {
+                    format!("<{} of binary data>", format_size(body.len()))
+                } else {
+                    String::from_utf8_lossy(body.preview()).into_owned()
+                };
+
+                Ok((
+                    format!("{}\n{}\n\n{text}", self.response.status_line, headers()),
+                    !binary && body.is_truncated(),
+                ))
+            }
+        }
     }
 
     pub(crate) fn lines(&self, tab: ResponseTab) -> &[String] {

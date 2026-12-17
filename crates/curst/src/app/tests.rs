@@ -4139,9 +4139,7 @@ mod curl {
             Action::responded(id, Ok(response(r#"{"a":1}"#))),
         );
 
-        // y copies the body from any pane, whichever response tab shows
-        state.focus = Focus::Sidebar;
-        state.response_tab = ResponseTab::Headers;
+        state.focus = Focus::Response;
 
         let commands = press(&mut state, KeyCode::Char('y'));
 
@@ -4149,11 +4147,13 @@ mod curl {
             commands.as_slice(),
             [Command::Copy(text)] if text == "{\n  \"a\": 1\n}"
         ));
-        assert!(
-            crate::ui::hints(&state)
-                .iter()
-                .any(|h| h.key == "y" && h.label == "copy body")
-        );
+        assert_eq!(copy_hint(&state), Some("copy body"));
+
+        // a pane with nothing to copy never copies another one
+        state.focus = Focus::Sidebar;
+
+        assert_eq!(press(&mut state, KeyCode::Char('y')).len(), 0);
+        assert_eq!(copy_hint(&state), None);
 
         // in the URL, y is a letter
         state.focus = Focus::Url;
@@ -4163,10 +4163,200 @@ mod curl {
 
         state.outcome = None;
 
-        assert_eq!(update(&mut state, Action::CopyResponse).len(), 0);
+        state.focus = Focus::Response;
+
+        assert_eq!(update(&mut state, Action::Copy).len(), 0);
         assert_eq!(
             state.notice.as_deref(),
             Some("there is no response to copy")
+        );
+    }
+
+    fn copy_hint(state: &State) -> Option<&'static str> {
+        crate::ui::hints(state)
+            .iter()
+            .find(|h| h.key == "y")
+            .map(|h| h.label)
+    }
+
+    fn copied(state: &mut State) -> String {
+        match press(state, KeyCode::Char('y')).as_slice() {
+            [Command::Copy(text)] => text.clone(),
+            other => panic!("{other:?}, {:?}", state.notice),
+        }
+    }
+
+    fn cmd(state: &mut State, c: char) -> Vec<Command> {
+        press_key(state, KeyEvent::new(KeyCode::Char(c), KeyModifiers::SUPER))
+    }
+
+    #[test]
+    fn y_copies_the_response_tab_that_shows() {
+        let mut arrived = response(r#"{"a":1}"#);
+
+        arrived.status_line = "HTTP/1.1 200 OK".into();
+        arrived.headers = vec![
+            ("X-One".into(), "a\tb".into()),
+            ("X-Two".into(), "2".into()),
+        ];
+
+        let mut state = State {
+            focus: Focus::Response,
+            outcome: Some(Outcome::Response(Box::new(crate::app::ResponseView::new(
+                arrived,
+            )))),
+            ..State::default()
+        };
+
+        state.response_tab = ResponseTab::Headers;
+
+        assert_eq!(copy_hint(&state), Some("copy headers"));
+        assert_eq!(copied(&mut state), "X-One: a\tb\nX-Two: 2");
+        assert_eq!(
+            state.notice.as_deref(),
+            Some("the response headers went to the clipboard")
+        );
+
+        state.response_tab = ResponseTab::Raw;
+
+        assert_eq!(
+            copied(&mut state),
+            "HTTP/1.1 200 OK\nX-One: a\tb\nX-Two: 2\n\n{\"a\":1}"
+        );
+
+        state.response_tab = ResponseTab::Timing;
+
+        assert!(copied(&mut state).contains("DNS lookup"));
+
+        state.outcome = Some(Outcome::Error("no such host".into()));
+
+        assert_eq!(copied(&mut state), "no such host");
+    }
+
+    #[test]
+    fn y_copies_the_request_tab_that_shows() {
+        use curst_core::model::{Auth, Body, KeyValue, Request};
+
+        let off = KeyValue {
+            enabled: false,
+            ..KeyValue::new("off", "1")
+        };
+        let mut state = State {
+            focus: Focus::Request,
+            ..State::default()
+        };
+
+        state.request_tab = RequestTab::Body;
+
+        assert_eq!(press(&mut state, KeyCode::Char('y')).len(), 0);
+        assert_eq!(copy_hint(&state), None);
+
+        state.show(&Request {
+            params: vec![KeyValue::new("q", "{{term}}"), off.clone()],
+            headers: vec![KeyValue::new("Accept", "*/*"), off],
+            body: Body::Json("{\n  \"a\": 1\n}".into()),
+            auth: Auth::Basic {
+                username: "me".into(),
+                password: "pw".into(),
+            },
+            ..Request::default()
+        });
+
+        // the vim keys reach it too
+        for keymap in [Keymap::standard(), Keymap::vim()] {
+            state.keymap = keymap;
+            state.request_tab = RequestTab::Body;
+
+            assert_eq!(copy_hint(&state), Some("copy body"));
+            assert_eq!(copied(&mut state), "{\n  \"a\": 1\n}");
+        }
+
+        state.request_tab = RequestTab::Params;
+
+        assert_eq!(copied(&mut state), "q={{term}}");
+
+        state.request_tab = RequestTab::Headers;
+
+        assert_eq!(copied(&mut state), "Accept: */*");
+
+        state.request_tab = RequestTab::Auth;
+
+        assert_eq!(copied(&mut state), "me");
+
+        // the password is hidden on the screen, so it is not copied
+        state.auth.selected = 1;
+
+        assert_eq!(press(&mut state, KeyCode::Char('y')).len(), 0);
+        assert_eq!(copy_hint(&state), None);
+
+        state.show(&Request {
+            body: Body::Form(vec![KeyValue::new("a", "1"), KeyValue::new("b", "2")]),
+            ..Request::default()
+        });
+        state.request_tab = RequestTab::Body;
+
+        assert_eq!(copied(&mut state), "a=1\nb=2");
+    }
+
+    #[test]
+    fn cmd_c_copies_the_selection_and_never_types() {
+        let mut state = State {
+            focus: Focus::Request,
+            request_tab: RequestTab::Body,
+            ..State::default()
+        };
+
+        state.body.kind = crate::app::BodyKind::Json;
+        press(&mut state, KeyCode::Enter);
+        update(&mut state, Action::PasteText("{\n  \"é\": 1\n}".into()));
+
+        assert_eq!(cmd(&mut state, 'c').len(), 0);
+        assert_eq!(state.notice.as_deref(), Some("no text is selected"));
+
+        cmd(&mut state, 'a');
+
+        assert!(
+            crate::ui::hints(&state)
+                .iter()
+                .any(|h| h.key == "Cmd+C" && h.label == "copy")
+        );
+
+        let commands = cmd(&mut state, 'c');
+
+        assert!(matches!(
+            commands.as_slice(),
+            [Command::Copy(text)] if text == "{\n  \"é\": 1\n}"
+        ));
+
+        // an unbound Cmd shortcut leaves the selected text alone
+        cmd(&mut state, 'k');
+
+        assert_eq!(
+            crate::app::editor_text(&state.body.text),
+            "{\n  \"é\": 1\n}"
+        );
+    }
+
+    #[test]
+    fn cmd_c_leaves_a_masked_field_alone() {
+        let mut state = State {
+            focus: Focus::Request,
+            request_tab: RequestTab::Auth,
+            ..State::default()
+        };
+
+        state.auth = crate::app::AuthEditor::from_auth(&curst_core::model::Auth::Basic {
+            username: "me".into(),
+            password: "pw".into(),
+        });
+        state.auth.selected = 1;
+        press(&mut state, KeyCode::Enter);
+        cmd(&mut state, 'a');
+
+        assert_eq!(cmd(&mut state, 'c').len(), 0);
+        assert_eq!(
+            state.notice.as_deref(),
+            Some("a hidden value cannot be copied")
         );
     }
 }

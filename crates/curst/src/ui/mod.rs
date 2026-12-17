@@ -589,8 +589,10 @@ pub(crate) fn hints(state: &State) -> Vec<Hint> {
         hints.one("cancel", "cancel");
     }
 
-    if matches!(state.outcome, Some(crate::app::Outcome::Response(_))) {
-        hints.one("copy", "copy body");
+    if state.can_copy_selection() {
+        hints.one("copy-selection", "copy");
+    } else if let Some((label, _)) = state.copies().filter(|_| !state.in_field()) {
+        hints.one("copy", label);
     }
 
     hints.finish()
